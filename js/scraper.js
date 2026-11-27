@@ -272,20 +272,39 @@ document.addEventListener("DOMContentLoaded", async () => {
     onTimelineReset,
   };
 
-  function appendPlayMeta(songInfo, song) {
-    const playCount = song.playCount || 0;
-    if (playCount <= 0) return;
-    const playCountDiv = document.createElement("div");
-    playCountDiv.classList.add("fullscreen-songs-playcount");
-    let text = `Played ${playCount} time${playCount !== 1 ? "s" : ""}`;
-    if (song.lastPlayedAt) {
-      const playedDate = new Date(song.lastPlayedAt);
-      if (!Number.isNaN(playedDate.getTime())) {
-        text += ` · Last: ${playedDate.toLocaleDateString()}`;
-      }
+  function formatMetaDate(value) {
+    if (!value) return "";
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return "";
+    return parsed.toLocaleDateString();
+  }
+
+  function appendPlayMeta(songInfo, song, storageId) {
+    const lines = [];
+    const addedSource = song.dateAdded || storageId || "";
+    const addedLabel = formatMetaDate(addedSource);
+    if (addedLabel) {
+      lines.push(`Added: ${addedLabel}`);
     }
-    playCountDiv.textContent = text;
-    songInfo.appendChild(playCountDiv);
+
+    const playCount = song.playCount || 0;
+    if (playCount > 0) {
+      let playText = `Played ${playCount} time${playCount !== 1 ? "s" : ""}`;
+      const lastLabel = formatMetaDate(song.lastPlayedAt);
+      if (lastLabel) {
+        playText += ` · Last: ${lastLabel}`;
+      }
+      lines.push(playText);
+    }
+
+    if (lines.length === 0) return;
+
+    const metaDiv = document.createElement("div");
+    metaDiv.classList.add("fullscreen-songs-playcount");
+    metaDiv.textContent = lines.join("\n");
+    // Preserve line breaks when both Added and Played are present
+    metaDiv.style.whiteSpace = "pre-line";
+    songInfo.appendChild(metaDiv);
   }
 
   function displaySong(song) {
@@ -1299,7 +1318,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         songInfo.appendChild(songTitle);
         songInfo.appendChild(songArtist);
-        appendPlayMeta(songInfo, song);
+        appendPlayMeta(songInfo, song, id);
 
         // Actions
         const actions = document.createElement("div");
@@ -1553,7 +1572,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
       songInfo.appendChild(songTitle);
       songInfo.appendChild(songArtist);
-      appendPlayMeta(songInfo, song);
+      appendPlayMeta(songInfo, song, id);
 
       // Actions
       const actions = document.createElement("div");
