@@ -229,19 +229,24 @@ document.addEventListener("DOMContentLoaded", function () {
   const manualExtractButton = document.getElementById("manual-extract-button");
   if (manualExtractButton) {
     manualExtractButton.addEventListener("click", () => {
-      const title = document.getElementById("song-title").value;
-      const artist = document.getElementById("song-artist").value;
-      const content = document.getElementById("song-content-input").value;
+      const title = document.getElementById("song-title").value.trim();
+      const artist = document.getElementById("song-artist").value.trim();
+      const contentRaw = document.getElementById("song-content-input").value;
+      const contentTrimmed = contentRaw.trim();
 
-      if (!title || !artist || !content) {
-        alert("Please fill in all fields");
+      if (!title || !artist) {
+        alert("Please enter a song title and artist");
         return;
       }
+
+      const processedContent = contentTrimmed
+        ? processChords(contentRaw, true)
+        : "";
 
       createSong({
         title: title,
         artist: artist,
-        content: processChords(content, true),
+        content: processedContent,
       });
 
       // Clear the form
@@ -251,6 +256,17 @@ document.addEventListener("DOMContentLoaded", function () {
 
       // Hide the tools menu after creating the song
       closeToolsMenu();
+
+      // Empty body → open visual editor for new song
+      if (!contentTrimmed) {
+        setTimeout(() => {
+          if (typeof window.startWysiwygEdit === "function") {
+            window.startWysiwygEdit();
+          } else if (typeof window.enableEditMode === "function") {
+            window.enableEditMode();
+          }
+        }, 100);
+      }
     });
   }
 

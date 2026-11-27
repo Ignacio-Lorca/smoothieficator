@@ -22,11 +22,12 @@
     return stripRawHtml(content).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   }
 
-  function appendChordLine(parent, lineText) {
+  function appendChordLine(parent, lineText, options = {}) {
     const line = document.createElement("div");
     line.className = "chord-line";
 
     const showDiagrams =
+      !options.forceNameOnly &&
       window.chordDiagrams &&
       typeof window.chordDiagrams.isEnabled === "function" &&
       window.chordDiagrams.isEnabled();
@@ -69,6 +70,57 @@
     parent.appendChild(line);
   }
 
+  function fillSongBody(body, content, options = {}) {
+    let normalized = normalizeContent(content);
+    normalized = normalized.replace(LEGACY_SECTION_HTML, "");
+    body.replaceChildren();
+
+    const lines = normalized.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const sectionMatch = line.match(
+        /^\[((?:Verse|Chorus|Bridge|Intro|Outro|Pre-Chorus|Interlude|Solo)(?:\s*\d+|\s+[^\]]*)*)\]$/
+      );
+
+      if (sectionMatch) {
+        const sectionDiv = document.createElement("div");
+        sectionDiv.className = "section-title";
+        sectionDiv.textContent = sectionMatch[1].trim();
+        body.appendChild(sectionDiv);
+        continue;
+      }
+
+      if (/\[ch\].*\[\/ch\]/.test(line)) {
+        appendChordLine(body, line, options);
+      } else if (line.trim() === "") {
+        const spacer = document.createElement("div");
+        spacer.className = "spacer";
+        // Spacers need a visible line box while editing
+        if (options.editableSpacers) {
+          spacer.innerHTML = "<br>";
+        }
+        body.appendChild(spacer);
+      } else {
+        const lyric = document.createElement("div");
+        lyric.className = "lyric-line";
+        lyric.textContent = line;
+        body.appendChild(lyric);
+      }
+    }
+
+    if (body.childNodes.length === 0 && options.editableSpacers) {
+      const lyric = document.createElement("div");
+      lyric.className = "lyric-line";
+      lyric.innerHTML = "<br>";
+      body.appendChild(lyric);
+    }
+  }
+
+  function renderSongBodyOnly(content, bodyEl, options = {}) {
+    if (!bodyEl) return;
+    fillSongBody(bodyEl, content, options);
+  }
+
   function renderSongToContainer(song, container) {
     container.replaceChildren();
 
@@ -85,9 +137,6 @@
 
     container.appendChild(header);
 
-    let content = normalizeContent(song.content);
-    content = content.replace(LEGACY_SECTION_HTML, "");
-
     // Viewport clips; scroll plane is content-height and receives translateY.
     // (If the plane itself is flex-height-constrained, overflow is clipped and
     // translating only moves the empty box off-screen.)
@@ -99,35 +148,7 @@
 
     const body = document.createElement("div");
     body.classList.add("song-body");
-
-    const lines = content.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const sectionMatch = line.match(
-        /^\[((?:Verse|Chorus|Bridge|Intro|Outro|Pre-Chorus|Interlude|Solo)(?:\s*\d+|\s+[^\]]*)*)\]$/
-      );
-
-      if (sectionMatch) {
-        const sectionDiv = document.createElement("div");
-        sectionDiv.className = "section-title";
-        sectionDiv.textContent = sectionMatch[1].trim();
-        body.appendChild(sectionDiv);
-        continue;
-      }
-
-      if (/\[ch\].*\[\/ch\]/.test(line)) {
-        appendChordLine(body, line);
-      } else if (line.trim() === "") {
-        const spacer = document.createElement("div");
-        spacer.className = "spacer";
-        body.appendChild(spacer);
-      } else {
-        const lyric = document.createElement("div");
-        lyric.className = "lyric-line";
-        lyric.textContent = line;
-        body.appendChild(lyric);
-      }
-    }
+    fillSongBody(body, song.content || "");
 
     scrollPlane.appendChild(body);
 
@@ -191,16 +212,26 @@
 
   function extractRawContentFromDom(songBody) {
     let rawContent = "";
-    const lines = songBody.querySelectorAll("div");
-    lines.forEach((line) => {
+    // Only top-level line divs — ignore nested contentEditable artifacts
+    Array.from(songBody.children || []).forEach((line) => {
+      if (line.nodeType !== Node.ELEMENT_NODE) return;
       if (line.classList.contains("section-title")) {
         rawContent += `[${line.textContent.trim()}]\n`;
       } else if (line.classList.contains("chord-line")) {
         rawContent += `${chordLineToRaw(line)}\n`;
       } else if (line.classList.contains("lyric-line")) {
-        rawContent += `${line.textContent}\n`;
+        const text = line.textContent.replace(/\u00a0/g, " ");
+        rawContent += `${text === "\n" || text === "" ? "" : text}\n`;
       } else if (line.classList.contains("spacer")) {
         rawContent += "\n";
+      } else if (line.tagName === "DIV") {
+        // Fallback for browser-inserted divs while editing
+        const text = (line.textContent || "").replace(/\u00a0/g, " ").trimEnd();
+        if (/\[ch\].*\[\/ch\]/.test(line.innerHTML) || line.querySelector(".chord")) {
+          rawContent += `${chordLineToRaw(line)}\n`;
+        } else {
+          rawContent += `${text}\n`;
+        }
       }
     });
     return rawContent.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -209,6 +240,7 @@
   window.songRender = {
     escapeHtml,
     renderSongToContainer,
+    renderSongBodyOnly,
     extractRawContentFromDom,
   };
 })();

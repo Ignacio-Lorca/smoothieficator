@@ -49,7 +49,7 @@ A free and open lyrics and chords teleprompter web application. Load songs from 
 3. Adjust scroll speed and zoom level using the controls in the top bar (settings are remembered per song)
 4. Use playback controls to start/stop scrolling or reset to the top
 5. Navigate between saved songs using the navigation buttons, keyboard arrows, or click **SONG END →**
-6. Use edit mode (E key) to modify songs directly in the teleprompter view
+6. Use visual edit mode (**E**) to modify songs in the teleprompter (chords/sections look like performance view; paste auto-formats like Add Song; **Ctrl+Enter** saves)
 7. Access your full song library with the fullscreen song browser (S key)
 
 For multi-device rehearsal, see [Rehearsal / multi-device sync](#rehearsal--multi-device-sync) below.
@@ -60,9 +60,11 @@ For multi-device rehearsal, see [Rehearsal / multi-device sync](#rehearsal--mult
 - **↑/↓**: Manually scroll up/down (synced when transport is enabled)
 - **Home**: Reset scroll to top
 - **F**: Toggle fullscreen mode
-- **E**: Toggle in-song edit mode
+- **E**: Toggle visual in-song edit mode
 - **Ctrl+Enter**: Save changes (when in edit mode)
 - **Esc**: Exit fullscreen, close dropdowns, or cancel edits (when in edit mode)
+
+**Editing notes:** Copy-paste **Add Song** still auto-tags chords. In visual edit mode, pasting plain text runs the same chord formatter. Manual Add can leave the body blank to create a song and open the visual editor.
 - **←/→**: Navigate to previous/next saved song
 - **+/-**: Increase/decrease scroll speed by one step
 - **Q/W**: Decrease/increase zoom level

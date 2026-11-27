@@ -566,6 +566,19 @@ button:hover {
   box-sizing: border-box;
 }
 
+/* Native scroll while WYSIWYG editing (timeline transform disabled) */
+#song-content.is-editing .song-scroll-viewport {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+#song-content.is-editing .song-scroll-plane {
+  transform: none !important;
+  will-change: auto;
+  padding-bottom: 3rem;
+}
+
 .song-body {
   min-width: 0;
   max-width: 100%;
@@ -1173,6 +1186,74 @@ kbd {
 
 .edit-mode-notice button.cancel-button {
   background-color: #f44336; /* Cancel button red */
+}
+
+.edit-mode-notice button.edit-toolbar-button {
+  background-color: #555;
+  max-width: 110px;
+}
+
+.edit-mode-notice button.edit-toolbar-button:hover {
+  background-color: #666;
+}
+
+.song-body-editing {
+  outline: 2px solid #ffc107;
+  outline-offset: 4px;
+  border-radius: 4px;
+  min-height: 40vh;
+  cursor: text;
+  padding: 0.5rem 0.25rem;
+  box-sizing: border-box;
+}
+
+.song-body-editing .chord {
+  color: #ffc107;
+  font-weight: bold;
+}
+
+.song-body-editing .section-title {
+  color: #ffc107;
+  font-weight: bold;
+  margin: 0.75em 0 0.35em;
+}
+
+.song-body-editing .lyric-line,
+.song-body-editing .chord-line,
+.song-body-editing .spacer {
+  min-height: 1.2em;
+}
+
+.edit-context-menu {
+  position: fixed;
+  z-index: 2000;
+  min-width: 160px;
+  padding: 4px;
+  background: #2a2a2a;
+  border: 1px solid #555;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.edit-context-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: #eee;
+  font-size: 0.9rem;
+  padding: 8px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.edit-context-menu-item:hover {
+  background: #3a3a3a;
+  color: #ffc107;
 }
 
 /* Media query for larger screens to revert to horizontal layout */

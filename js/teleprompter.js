@@ -23,7 +23,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Edit mode state
   let isEditMode = false;
-  let editArea = null;
+  let editBody = null;
+  let editPasteHandler = null;
+  let editKeydownHandler = null;
+  let editContextMenuHandler = null;
+  let editContextDismissHandler = null;
+  let editContextScrollHandler = null;
+  let editContextMenuEl = null;
+  let editSavedRange = null;
 
   // Flag to indicate navigation in progress (to prevent duplicate saves)
   window.navigationInProgress = false;
@@ -410,155 +417,489 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // Enable edit mode for the song content
+  function getEditRawContent() {
+    if (
+      editBody &&
+      window.songRender &&
+      typeof window.songRender.extractRawContentFromDom === "function"
+    ) {
+      return window.songRender.extractRawContentFromDom(editBody);
+    }
+    if (window.currentDisplayedSong && window.currentDisplayedSong.content) {
+      return window.currentDisplayedSong.content;
+    }
+    return "";
+  }
+
+  function rebuildEditableBody(taggedContent) {
+    if (
+      !editBody ||
+      !window.songRender ||
+      typeof window.songRender.renderSongBodyOnly !== "function"
+    ) {
+      return;
+    }
+    window.songRender.renderSongBodyOnly(taggedContent, editBody, {
+      forceNameOnly: true,
+      editableSpacers: true,
+    });
+  }
+
+  function insertChordAtSelection() {
+    if (!editBody) return;
+    const chordName = prompt("Chord name (e.g. Am, F#m7):");
+    if (!chordName || !chordName.trim()) return;
+    const span = document.createElement("span");
+    span.className = "chord";
+    span.textContent = chordName.trim();
+
+    const selection = window.getSelection();
+    if (selection && selection.rangeCount > 0 && editBody.contains(selection.anchorNode)) {
+      const range = selection.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(span);
+      range.setStartAfter(span);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else {
+      let line = editBody.querySelector(".chord-line:last-of-type");
+      if (!line) {
+        line = document.createElement("div");
+        line.className = "chord-line";
+        editBody.appendChild(line);
+      }
+      line.appendChild(span);
+    }
+  }
+
+  function insertSectionAtSelection() {
+    if (!editBody) return;
+    const label = prompt("Section name (e.g. Verse 1, Chorus):", "Verse 1");
+    if (!label || !label.trim()) return;
+    const section = document.createElement("div");
+    section.className = "section-title";
+    section.textContent = label.trim();
+    editBody.insertBefore(section, editBody.firstChild);
+  }
+
+  function getTopLevelEditLine(node) {
+    if (!editBody || !node) return null;
+    let current = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    while (current && current !== editBody && current.parentElement !== editBody) {
+      current = current.parentElement;
+    }
+    if (current && current.parentElement === editBody) return current;
+    return null;
+  }
+
+  function restoreEditSelection(range) {
+    if (!range) return;
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    try {
+      selection.addRange(range);
+    } catch {
+      /* range may be stale */
+    }
+  }
+
+  function hideEditContextMenu() {
+    if (editContextMenuEl) {
+      editContextMenuEl.remove();
+      editContextMenuEl = null;
+    }
+    if (editContextDismissHandler) {
+      document.removeEventListener("mousedown", editContextDismissHandler, true);
+      editContextDismissHandler = null;
+    }
+  }
+
+  function makeChordFromSelection() {
+    if (!editBody) return;
+    const selection = window.getSelection();
+    const hasRange =
+      editSavedRange ||
+      (selection && selection.rangeCount > 0 && !selection.isCollapsed);
+
+    if (hasRange) {
+      const range = editSavedRange
+        ? editSavedRange.cloneRange()
+        : selection.getRangeAt(0).cloneRange();
+      if (!editBody.contains(range.commonAncestorContainer)) {
+        insertChordAtSelection();
+        return;
+      }
+      let text = range.toString().trim();
+      if (!text) {
+        text = prompt("Chord name (e.g. Am, F#m7):");
+        if (!text || !text.trim()) return;
+        text = text.trim();
+      }
+      const span = document.createElement("span");
+      span.className = "chord";
+      span.textContent = text;
+      range.deleteContents();
+      range.insertNode(span);
+      range.setStartAfter(span);
+      range.collapse(true);
+      restoreEditSelection(range);
+      return;
+    }
+    insertChordAtSelection();
+  }
+
+  function makeSectionFromSelection() {
+    if (!editBody) return;
+    const selection = window.getSelection();
+    let line = null;
+    let defaultLabel = "Verse 1";
+
+    if (editSavedRange && editBody.contains(editSavedRange.commonAncestorContainer)) {
+      line = getTopLevelEditLine(editSavedRange.commonAncestorContainer);
+      const selected = editSavedRange.toString().trim();
+      if (selected) defaultLabel = selected;
+      else if (line) defaultLabel = line.textContent.trim() || defaultLabel;
+    } else if (selection && selection.rangeCount > 0) {
+      line = getTopLevelEditLine(selection.anchorNode);
+      const selected = selection.toString().trim();
+      if (selected) defaultLabel = selected;
+      else if (line) defaultLabel = line.textContent.trim() || defaultLabel;
+    }
+
+    if (!line) {
+      insertSectionAtSelection();
+      return;
+    }
+
+    const label = prompt("Section name (e.g. Verse 1, Chorus):", defaultLabel);
+    if (!label || !label.trim()) return;
+    line.className = "section-title";
+    line.textContent = label.trim();
+  }
+
+  function makePlainTextFromSelection() {
+    if (!editBody) return;
+    const selection = window.getSelection();
+    let node = null;
+
+    if (editSavedRange) {
+      node = editSavedRange.commonAncestorContainer;
+    } else if (selection && selection.rangeCount > 0) {
+      node = selection.anchorNode;
+    }
+    if (!node) return;
+
+    const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    const chord = el?.closest?.(".chord");
+    if (chord && editBody.contains(chord)) {
+      const text = document.createTextNode(chord.textContent || "");
+      chord.replaceWith(text);
+      return;
+    }
+
+    const line = getTopLevelEditLine(node);
+    if (line && line.classList.contains("section-title")) {
+      line.className = "lyric-line";
+    }
+  }
+
+  function showEditContextMenu(clientX, clientY, hasSelection) {
+    hideEditContextMenu();
+
+    const menu = document.createElement("div");
+    menu.className = "edit-context-menu";
+    menu.setAttribute("role", "menu");
+
+    const addItem = (label, onClick) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "edit-context-menu-item";
+      button.textContent = label;
+      button.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        hideEditContextMenu();
+        restoreEditSelection(editSavedRange);
+        onClick();
+      });
+      menu.appendChild(button);
+    };
+
+    if (hasSelection) {
+      addItem("Make chord", makeChordFromSelection);
+      addItem("Make section", makeSectionFromSelection);
+      addItem("Plain text", makePlainTextFromSelection);
+    } else {
+      addItem("Insert chord", insertChordAtSelection);
+      addItem("Insert section", insertSectionAtSelection);
+    }
+
+    document.body.appendChild(menu);
+    editContextMenuEl = menu;
+
+    const pad = 8;
+    const rect = menu.getBoundingClientRect();
+    let left = clientX;
+    let top = clientY;
+    if (left + rect.width > window.innerWidth - pad) {
+      left = Math.max(pad, window.innerWidth - rect.width - pad);
+    }
+    if (top + rect.height > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    editContextDismissHandler = (e) => {
+      if (editContextMenuEl && !editContextMenuEl.contains(e.target)) {
+        hideEditContextMenu();
+      }
+    };
+    setTimeout(() => {
+      document.addEventListener("mousedown", editContextDismissHandler, true);
+    }, 0);
+  }
+
+  function handleEditContextMenu(event) {
+    if (!isEditMode || !editBody) return;
+    if (!editBody.contains(event.target)) return;
+
+    event.preventDefault();
+    const selection = window.getSelection();
+    const hasSelection =
+      !!selection &&
+      selection.rangeCount > 0 &&
+      !selection.isCollapsed &&
+      editBody.contains(selection.anchorNode);
+
+    editSavedRange = null;
+    if (hasSelection) {
+      try {
+        editSavedRange = selection.getRangeAt(0).cloneRange();
+      } catch {
+        editSavedRange = null;
+      }
+    }
+
+    showEditContextMenu(event.clientX, event.clientY, hasSelection);
+  }
+
+  function handleEditPaste(event) {
+    if (!isEditMode || !editBody) return;
+    event.preventDefault();
+    const plain = (event.clipboardData || window.clipboardData)?.getData("text/plain") || "";
+    if (!plain.trim()) return;
+
+    let tagged = plain;
+    if (typeof window.processChords === "function") {
+      tagged = window.processChords(plain, true);
+    }
+
+    const existing = getEditRawContent().replace(/\n+$/, "");
+    const merged = existing ? `${existing}\n${tagged}` : tagged;
+    rebuildEditableBody(merged);
+    editBody.focus();
+  }
+
+  function handleEditBodyKeydown(event) {
+    if (!isEditMode || !editBody) return;
+
+    if (event.key === "Escape") {
+      if (editContextMenuEl) {
+        event.preventDefault();
+        event.stopPropagation();
+        hideEditContextMenu();
+        return;
+      }
+    }
+
+    if (event.key === "Enter" && event.ctrlKey) {
+      event.preventDefault();
+      hideEditContextMenu();
+      saveEditedSong();
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      hideEditContextMenu();
+      event.preventDefault();
+      const lyric = document.createElement("div");
+      lyric.className = "lyric-line";
+      lyric.innerHTML = "<br>";
+
+      const selection = window.getSelection();
+      let insertAfter = null;
+      if (selection && selection.rangeCount > 0) {
+        let node = selection.anchorNode;
+        while (node && node !== editBody && node.parentElement !== editBody) {
+          node = node.parentElement;
+        }
+        if (node && node.parentElement === editBody) {
+          insertAfter = node;
+        }
+      }
+      if (insertAfter && insertAfter.nextSibling) {
+        editBody.insertBefore(lyric, insertAfter.nextSibling);
+      } else if (insertAfter) {
+        editBody.appendChild(lyric);
+      } else {
+        editBody.appendChild(lyric);
+      }
+
+      const range = document.createRange();
+      range.selectNodeContents(lyric);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  }
+
+  function cancelEditAndRedisplay() {
+    exitEditMode();
+    const currentTitle = document.querySelector(".song-header h2")?.textContent;
+    const currentArtist = document
+      .querySelector(".song-header h3")
+      ?.textContent?.replace(/by\s+/i, "")
+      .trim();
+    if (currentTitle && currentArtist) {
+      const songs = loadSavedSongs();
+      const currentSong = songs.find(
+        (song) => song.title === currentTitle && song.artist === currentArtist
+      );
+      if (currentSong) {
+        displaySavedSong(currentSong);
+      }
+    } else if (window.currentDisplayedSong) {
+      displaySavedSong(window.currentDisplayedSong);
+    }
+  }
+
+  // Enable WYSIWYG edit mode for the song content
   function enableEditMode() {
-    // Only enable edit mode if we have a song displayed
     const songHeader = document.querySelector(".song-header");
     if (!songHeader || isEditMode) return;
 
-    // Store current content and create edit area
     const songBody = document.querySelector(".song-body");
     if (!songBody) return;
 
     isEditMode = true;
-
-    // Stop scrolling if active
     stopScrolling();
+    setTimelinePosition(0);
+    if (songContent) {
+      songContent.classList.add("is-editing");
+    }
 
-    // Hide end marker / lead-in while editing; full re-render restores them
     document
       .querySelectorAll(".song-end-lead-in, .song-end-marker")
       .forEach((el) => {
         el.style.display = "none";
       });
 
-    // Get song title and artist for later use in saving
-    const songTitle = document.querySelector(".song-header h2")?.textContent;
-    const songArtist = document
-      .querySelector(".song-header h3")
-      ?.textContent?.replace(/by\s+/i, "")
-      .trim();
-
-    // Create notification that we're in edit mode with save and cancel buttons
     const editNotice = document.createElement("div");
-    editNotice.classList.add("edit-mode-notice"); // Main class for the notice bar
+    editNotice.classList.add("edit-mode-notice");
 
-    // Add edit mode text and shortcut info
     const editModeTextContainer = document.createElement("div");
     editModeTextContainer.classList.add("edit-mode-text-container");
 
     const editModeText = document.createElement("span");
     editModeText.textContent = "Edit Mode";
-
     const shortcutInfo = document.createElement("small");
     shortcutInfo.textContent = "(Ctrl+Enter to save)";
-
     editModeText.appendChild(shortcutInfo);
     editModeTextContainer.appendChild(editModeText);
 
     const buttonsContainer = document.createElement("div");
-    buttonsContainer.classList.add("buttons-container"); // Class for the button container
+    buttonsContainer.classList.add("buttons-container");
 
-    // Create Accept button
+    const chordButton = document.createElement("button");
+    chordButton.type = "button";
+    chordButton.textContent = "Chord";
+    chordButton.classList.add("edit-toolbar-button");
+    chordButton.onclick = (e) => {
+      e.preventDefault();
+      insertChordAtSelection();
+    };
+
+    const sectionButton = document.createElement("button");
+    sectionButton.type = "button";
+    sectionButton.textContent = "Section";
+    sectionButton.classList.add("edit-toolbar-button");
+    sectionButton.onclick = (e) => {
+      e.preventDefault();
+      insertSectionAtSelection();
+    };
+
     const acceptButton = document.createElement("button");
+    acceptButton.type = "button";
     acceptButton.textContent = "Accept Changes";
-    acceptButton.classList.add("accept-button"); // Class for accept button styling
+    acceptButton.classList.add("accept-button");
     acceptButton.onclick = saveEditedSong;
 
-    // Create Cancel button
     const cancelButton = document.createElement("button");
+    cancelButton.type = "button";
     cancelButton.textContent = "Cancel";
-    cancelButton.classList.add("cancel-button"); // Class for cancel button styling
+    cancelButton.classList.add("cancel-button");
     cancelButton.onclick = () => {
       if (confirm("Exit edit mode? Any unsaved changes will be lost.")) {
-        exitEditMode();
-        // Redisplay current song
-        const currentTitle =
-          document.querySelector(".song-header h2")?.textContent;
-        const currentArtist = document
-          .querySelector(".song-header h3")
-          ?.textContent?.replace(/by\s+/i, "")
-          .trim();
-        if (currentTitle && currentArtist) {
-          const songs = loadSavedSongs();
-          const currentSong = songs.find(
-            (song) =>
-              song.title === currentTitle && song.artist === currentArtist
-          );
-          if (currentSong) {
-            displaySavedSong(currentSong);
-          }
-        }
+        cancelEditAndRedisplay();
       }
     };
 
-    // Add buttons to container
+    buttonsContainer.appendChild(chordButton);
+    buttonsContainer.appendChild(sectionButton);
     buttonsContainer.appendChild(acceptButton);
     buttonsContainer.appendChild(cancelButton);
 
-    // Add text and buttons to notice
     editNotice.appendChild(editModeTextContainer);
     editNotice.appendChild(buttonsContainer);
-
-    // Add notice to DOM
     songContent.insertBefore(editNotice, songHeader.nextSibling);
 
-    // Get raw content directly from the song in local storage instead of the DOM when possible
     let rawContent = "";
-
-    // First try to get content from the current displayed song reference
-    if (window.currentDisplayedSong && window.currentDisplayedSong.content) {
-      rawContent = window.currentDisplayedSong.content;
-    }
-    // If that fails, extract from the DOM without parsing HTML strings
-    else if (
+    if (window.currentDisplayedSong && window.currentDisplayedSong.content != null) {
+      rawContent = String(window.currentDisplayedSong.content);
+    } else if (
       window.songRender &&
       typeof window.songRender.extractRawContentFromDom === "function"
     ) {
       rawContent = window.songRender.extractRawContentFromDom(songBody);
     }
-
-    // Normalize line endings to prevent issues when editing
     rawContent = rawContent.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
-    // Create the edit textarea with similar styling to the song display
-    editArea = document.createElement("textarea");
-    editArea.value = rawContent;
-    editArea.style.cssText = `
-      width: 100%;
-      height: calc(100vh - 200px);
-      background-color: #1a1a1a;
-      color: #fff;
-      border: 1px solid #333;
-      padding: 20px;
-      font-family: monospace;
-      font-size: 16px;
-      line-height: 1.5;
-      white-space: pre-wrap;
-      overflow-y: auto;
-      box-sizing: border-box;
-    `;
+    editBody = songBody;
+    rebuildEditableBody(rawContent);
+    editBody.contentEditable = "true";
+    editBody.classList.add("song-body-editing");
+    editBody.setAttribute("spellcheck", "false");
 
-    // Replace the song body with the edit area
-    songBody.replaceWith(editArea);
+    editPasteHandler = handleEditPaste;
+    editKeydownHandler = handleEditBodyKeydown;
+    editContextMenuHandler = handleEditContextMenu;
+    editContextScrollHandler = () => hideEditContextMenu();
+    editBody.addEventListener("paste", editPasteHandler);
+    editBody.addEventListener("keydown", editKeydownHandler);
+    editBody.addEventListener("contextmenu", editContextMenuHandler);
+    const editViewport = songContent?.querySelector(".song-scroll-viewport");
+    if (editViewport) {
+      editViewport.addEventListener("scroll", editContextScrollHandler, {
+        passive: true,
+      });
+    }
+    teleprompter.addEventListener("scroll", editContextScrollHandler, {
+      passive: true,
+    });
+    window.addEventListener("scroll", editContextScrollHandler, true);
 
-    // Focus the edit area, place cursor at the beginning, and scroll to top
-    editArea.focus();
-    editArea.setSelectionRange(0, 0);
-
-    // Ensure the textarea is scrolled to the top
-    editArea.scrollTop = 0;
-
-    // Also ensure the teleprompter container is scrolled to the top
-    setTimelinePosition(0);
+    if (editViewport) {
+      editViewport.scrollTop = 0;
+    }
+    editBody.focus();
   }
 
-  // Save edited content and exit edit mode
   function saveEditedSong() {
-    if (!isEditMode || !editArea) return;
+    if (!isEditMode || !editBody) return;
 
     try {
-      // Get song title and artist
       const songTitle = document.querySelector(".song-header h2")?.textContent;
       const songArtist = document
         .querySelector(".song-header h3")
@@ -569,8 +910,7 @@ document.addEventListener("DOMContentLoaded", () => {
         throw new Error("Could not find song title or artist");
       }
 
-      // Get edited content from textarea
-      const editedContent = editArea.value;
+      const editedContent = getEditRawContent();
 
       const savedSongs = getStoredSongs();
       const entries = Object.entries(savedSongs);
@@ -580,72 +920,87 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (match) {
         const [id, song] = match;
-        // Update the song's content - use the edited content directly
         song.content = editedContent;
         savedSongs[id] = song;
-
         saveStoredSongs(savedSongs);
 
-        // Update the shared reference in scraper.js if possible
         if (typeof window.updateLocalSongsCache === "function") {
           window.updateLocalSongsCache(savedSongs);
         }
-
-        // Update the current displayed song reference
         if (window.currentDisplayedSong) {
           window.currentDisplayedSong.content = editedContent;
         }
 
-        // Redisplay the song with updated content
         displayEditedSong({
           title: songTitle,
           artist: songArtist,
           content: editedContent,
         });
-
       } else {
         console.error("Could not find song in local storage");
       }
     } catch (error) {
       console.error("Error saving edited song:", error);
     } finally {
-      // Clean up and exit edit mode
       exitEditMode();
     }
   }
 
-  // Display the edited song
   function displayEditedSong(songData) {
-    // Remove edit mode notice
     const editNotice = document.querySelector(".edit-mode-notice");
     if (editNotice) {
       editNotice.remove();
     }
-
-    // Use the existing function to display the song
     if (typeof window.processSongFromBookmarklet === "function") {
       window.processSongFromBookmarklet(songData);
     }
   }
 
-  // Exit edit mode without saving
   function exitEditMode() {
     if (!isEditMode) return;
-
     isEditMode = false;
 
-    // Remove edit mode notice
+    hideEditContextMenu();
+    editSavedRange = null;
+
     const editNotice = document.querySelector(".edit-mode-notice");
     if (editNotice) {
       editNotice.remove();
     }
 
-    // Restore song display
-    if (editArea) {
-      // The song will be redisplayed when we exit edit mode
-      editArea = null;
+    const editViewport = songContent?.querySelector(".song-scroll-viewport");
+    if (editBody) {
+      if (editPasteHandler) {
+        editBody.removeEventListener("paste", editPasteHandler);
+      }
+      if (editKeydownHandler) {
+        editBody.removeEventListener("keydown", editKeydownHandler);
+      }
+      if (editContextMenuHandler) {
+        editBody.removeEventListener("contextmenu", editContextMenuHandler);
+      }
+      editBody.contentEditable = "false";
+      editBody.classList.remove("song-body-editing");
+      editBody = null;
     }
+    if (editContextScrollHandler) {
+      if (editViewport) {
+        editViewport.removeEventListener("scroll", editContextScrollHandler);
+      }
+      teleprompter.removeEventListener("scroll", editContextScrollHandler);
+      window.removeEventListener("scroll", editContextScrollHandler, true);
+    }
+    if (songContent) {
+      songContent.classList.remove("is-editing");
+    }
+    editPasteHandler = null;
+    editKeydownHandler = null;
+    editContextMenuHandler = null;
+    editContextScrollHandler = null;
   }
+
+  window.enableEditMode = enableEditMode;
+  window.startWysiwygEdit = enableEditMode;
 
   // Load saved songs
   function loadSavedSongs() {
@@ -922,15 +1277,20 @@ document.addEventListener("DOMContentLoaded", () => {
   function handleKeyDown(e) {
     // Don't capture key events when typing in input fields
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") {
-      // Handle Enter key in edit area to save
-      if (
-        isEditMode &&
-        e.key === "Enter" &&
-        e.ctrlKey &&
-        e.target === editArea
-      ) {
+      return;
+    }
+
+    // WYSIWYG body handles its own keys (Enter = new line, Ctrl+Enter = save)
+    if (isEditMode && editBody && (e.target === editBody || editBody.contains(e.target))) {
+      if (e.key === "Escape") {
         e.preventDefault();
-        saveEditedSong();
+        if (editContextMenuEl) {
+          hideEditContextMenu();
+          return;
+        }
+        if (confirm("Exit edit mode? Any unsaved changes will be lost.")) {
+          cancelEditAndRedisplay();
+        }
       }
       return;
     }
@@ -981,27 +1341,9 @@ document.addEventListener("DOMContentLoaded", () => {
       case "E":
       case "e":
         e.preventDefault();
-        // Toggle edit mode
         if (isEditMode) {
           if (confirm("Exit edit mode? Any unsaved changes will be lost.")) {
-            exitEditMode();
-            // Redisplay current song
-            const currentTitle =
-              document.querySelector(".song-header h2")?.textContent;
-            const currentArtist = document
-              .querySelector(".song-header h3")
-              ?.textContent?.replace(/by\s+/i, "")
-              .trim();
-            if (currentTitle && currentArtist) {
-              const songs = loadSavedSongs();
-              const currentSong = songs.find(
-                (song) =>
-                  song.title === currentTitle && song.artist === currentArtist
-              );
-              if (currentSong) {
-                displaySavedSong(currentSong);
-              }
-            }
+            cancelEditAndRedisplay();
           }
         } else {
           enableEditMode();
@@ -1009,8 +1351,7 @@ document.addEventListener("DOMContentLoaded", () => {
         break;
 
       case "Enter":
-        // Save edited song if in edit mode
-        if (isEditMode) {
+        if (isEditMode && e.ctrlKey) {
           e.preventDefault();
           saveEditedSong();
         }
