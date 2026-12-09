@@ -13,7 +13,58 @@
   const TOUCH_DELTA_GAIN = 1.1;
 
   let ctx = null;
-  const clientSourceId = `client-${Math.random().toString(36).slice(2, 10)}`;
+
+  const CLIENT_SOURCE_STORAGE_KEY = "smoothieficator-client-source-id";
+  const MEAT_CLIENT_ID_PATTERN = /^meat-[a-z]+-[a-z0-9]{4}$/;
+  const MEAT_PRODUCTS = [
+    "bacon",
+    "ham",
+    "sausage",
+    "brisket",
+    "pastrami",
+    "salami",
+    "pepperoni",
+    "hotdog",
+    "meatball",
+    "ribs",
+    "steak",
+    "jerky",
+    "bologna",
+    "pattie",
+    "chop",
+    "wing",
+  ];
+
+  function generateMeatClientId() {
+    const product =
+      MEAT_PRODUCTS[Math.floor(Math.random() * MEAT_PRODUCTS.length)];
+    let suffix = Math.random().toString(36).slice(2, 6);
+    while (suffix.length < 4) {
+      suffix += Math.random().toString(36).slice(2, 3);
+    }
+    return `meat-${product}-${suffix.slice(0, 4)}`;
+  }
+
+  function getOrCreateClientSourceId() {
+    try {
+      const stored = sessionStorage.getItem(CLIENT_SOURCE_STORAGE_KEY);
+      if (stored && MEAT_CLIENT_ID_PATTERN.test(stored)) {
+        return stored;
+      }
+    } catch (_) {
+      /* sessionStorage unavailable */
+    }
+
+    const nextId = generateMeatClientId();
+    try {
+      sessionStorage.setItem(CLIENT_SOURCE_STORAGE_KEY, nextId);
+    } catch (_) {
+      /* sessionStorage unavailable */
+    }
+    return nextId;
+  }
+
+  const clientSourceId = getOrCreateClientSourceId();
   let transportState = {
     songId: "",
     isPlaying: false,
@@ -54,6 +105,8 @@
   function shortClientId(id) {
     const value = String(id || "");
     if (!value) return "--------";
+    const meatMatch = value.match(/^meat-([a-z]+-[a-z0-9]{4})$/);
+    if (meatMatch) return meatMatch[1];
     return value.slice(-8);
   }
 
