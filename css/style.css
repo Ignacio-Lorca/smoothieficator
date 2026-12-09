@@ -332,6 +332,14 @@ button:hover {
   font-size: 0.9rem;
 }
 
+.scroll-duration-estimate {
+  color: #999;
+  font-size: 0.75rem;
+  font-weight: 500;
+  min-width: 2.75rem;
+  white-space: nowrap;
+}
+
 /* Zoom Controls */
 .zoom-container {
   display: flex;

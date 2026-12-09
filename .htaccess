@@ -1,0 +1,6 @@
+# Smoothieficator public exemptions (HostGator directory password)
+# If cPanel Password Protect Directory rewrites this file, re-add this block.
+<Files "overlay.html">
+  Satisfy Any
+  Allow from all
+</Files>

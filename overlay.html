@@ -103,21 +103,15 @@
     </div>
 
     <script>
-      window.SMOOTHIEFICATOR_STORAGE_ENDPOINT =
-        window.SMOOTHIEFICATOR_STORAGE_ENDPOINT ||
-        "https://smoothieficator.nachosavage.com/api/songs.php";
-      window.SMOOTHIEFICATOR_TRANSPORT_ENDPOINT =
-        window.SMOOTHIEFICATOR_TRANSPORT_ENDPOINT ||
-        "https://smoothieficator.nachosavage.com/api/transport.php";
+      window.SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT =
+        window.SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT ||
+        "https://smoothieficator.nachosavage.com/api/now-playing.php";
     </script>
     <script>
       (function () {
-        const STORAGE_ENDPOINT =
-          window.SMOOTHIEFICATOR_STORAGE_ENDPOINT || "/api/songs.php";
-        const TRANSPORT_ENDPOINT =
-          window.SMOOTHIEFICATOR_TRANSPORT_ENDPOINT || "/api/transport.php";
-        const TRANSPORT_POLL_MS = 1000;
-        const SONGS_POLL_MS = 20000;
+        const NOW_PLAYING_ENDPOINT =
+          window.SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT || "/api/now-playing.php";
+        const POLL_MS = 1000;
         /* Pixels per second — full-width scroll stays readable */
         const SCROLL_PX_PER_SEC = 80;
 
@@ -126,29 +120,7 @@
         const segments = track.querySelectorAll(".marquee-segment");
         const textNodes = track.querySelectorAll(".marquee-text");
 
-        let songBySyncId = new Map();
-        let currentSongId = "";
         let currentLabel = "";
-        let songsLoadedAt = 0;
-
-        function normalizeSongsPayload(payload) {
-          if (!payload || typeof payload !== "object") return {};
-          if (payload.songs && typeof payload.songs === "object") {
-            return payload.songs;
-          }
-          return payload;
-        }
-
-        function rebuildSongIndex(songs) {
-          const map = new Map();
-          Object.entries(songs || {}).forEach(([id, song]) => {
-            if (!song || typeof song !== "object") return;
-            const syncId = song.syncId || id;
-            map.set(String(syncId), song);
-            map.set(String(id), song);
-          });
-          songBySyncId = map;
-        }
 
         function formatLabel(song) {
           if (!song) return "";
@@ -206,10 +178,9 @@
           track.classList.add("is-animating");
         }
 
-        function setNowPlaying(songId, song) {
+        function setNowPlaying(song) {
           const label = formatLabel(song);
-          if (!songId || !label) {
-            currentSongId = "";
+          if (!label) {
             currentLabel = "";
             marquee.classList.remove("is-visible");
             track.classList.remove("is-animating");
@@ -219,8 +190,7 @@
             return;
           }
 
-          const changed = songId !== currentSongId || label !== currentLabel;
-          currentSongId = songId;
+          const changed = label !== currentLabel;
           currentLabel = label;
 
           const html = formatLabelHtml(song);
@@ -247,46 +217,15 @@
           return response.json();
         }
 
-        async function refreshSongs(force) {
-          const stale = Date.now() - songsLoadedAt > SONGS_POLL_MS;
-          if (!force && songBySyncId.size > 0 && !stale) return;
-          const payload = await fetchJson(STORAGE_ENDPOINT);
-          rebuildSongIndex(normalizeSongsPayload(payload));
-          songsLoadedAt = Date.now();
-        }
-
-        async function pollTransport() {
+        async function pollNowPlaying() {
           try {
-            const transport = await fetchJson(TRANSPORT_ENDPOINT);
-            const songId = String(transport.songId || "").trim();
-
-            if (!songId) {
-              setNowPlaying("", null);
-              return;
-            }
-
-            if (!songBySyncId.has(songId)) {
-              await refreshSongs(true);
-            } else {
-              await refreshSongs(false);
-            }
-
-            const song = songBySyncId.get(songId) || null;
-            setNowPlaying(songId, song);
+            const payload = await fetchJson(NOW_PLAYING_ENDPOINT);
+            setNowPlaying({
+              title: payload && payload.title ? payload.title : "",
+              artist: payload && payload.artist ? payload.artist : "",
+            });
           } catch (error) {
-            console.warn("Overlay transport poll failed", error);
-          }
-        }
-
-        async function pollSongs() {
-          try {
-            await refreshSongs(true);
-            if (currentSongId) {
-              const song = songBySyncId.get(currentSongId) || null;
-              setNowPlaying(currentSongId, song);
-            }
-          } catch (error) {
-            console.warn("Overlay songs poll failed", error);
+            console.warn("Overlay now-playing poll failed", error);
           }
         }
 
@@ -296,13 +235,8 @@
           }
         });
 
-        refreshSongs(true)
-          .catch((error) => console.warn("Initial songs load failed", error))
-          .finally(() => {
-            pollTransport();
-            setInterval(pollTransport, TRANSPORT_POLL_MS);
-            setInterval(pollSongs, SONGS_POLL_MS);
-          });
+        pollNowPlaying();
+        setInterval(pollNowPlaying, POLL_MS);
       })();
     </script>
   </body>

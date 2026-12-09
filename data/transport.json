@@ -1,15 +1,15 @@
 {
-    "songId": "e7e6206c-4d75-4f7c-ae53-80337fd2ad19",
+    "songId": "",
     "isPlaying": false,
-    "speed": 9,
-    "positionPx": 300,
-    "updatedAt": "2026-10-21T10:29:13+00:00",
-    "sourceId": "client-u1u6eboe",
-    "version": 243354,
-    "conductorId": "client-u1u6eboe",
-    "conductorUntil": "2026-10-21T10:29:15+00:00",
-    "lastHeartbeatAt": "2026-10-21T10:29:13+00:00",
-    "lastTakeoverAt": "2026-10-16T17:49:38+00:00",
+    "speed": 5,
+    "positionPx": 0,
+    "updatedAt": "2026-12-09T12:45:57+00:00",
+    "sourceId": "meat-chop-quas",
+    "version": 307729,
+    "conductorId": "meat-chop-quas",
+    "conductorUntil": "2026-12-09T12:45:59+00:00",
+    "lastHeartbeatAt": "2026-12-09T12:45:57+00:00",
+    "lastTakeoverAt": "2026-12-09T12:33:26+00:00",
     "actionType": "seek",
-    "serverNow": "2026-10-21T10:29:13+00:00"
+    "serverNow": "2026-12-09T12:45:57+00:00"
 }

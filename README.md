@@ -113,15 +113,41 @@ For multi-device rehearsal, see [Rehearsal / multi-device sync](#rehearsal--mult
 
 ## OBS now-playing overlay
 
-Use [overlay.html](overlay.html) as an OBS **Browser Source** to show the current synced song as a horizontal scrolling `Title — Artist` ticker.
+Use [overlay.html](overlay.html) as an OBS **Browser Source** to show the current synced song as a horizontal scrolling `Title by Artist` ticker.
 
-1. Deploy the site (same host as the teleprompter APIs).
+The overlay is safe to leave **public**: it only calls read-only [`api/now-playing.php`](api/now-playing.php), which returns `{ title, artist, updatedAt }` (no lyrics, no full library, no transport writes). The main app and `songs.php` / `transport.php` stay behind directory password protection.
+
+1. Deploy the site (same folder as the teleprompter).
 2. In OBS: **Sources → Browser** → URL `https://your-domain.example/overlay.html` (or `https://smoothieficator.nachosavage.com/overlay.html`).
 3. Suggested size: width **1920**, height **80–120**.
 4. Leave **Shutdown source when not visible** unchecked so polling keeps running when the scene is inactive.
-5. The page uses a transparent background; it reads `songId` from transport and resolves title/artist from the shared song library.
+5. Transparent background; polls `SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT` (default `/api/now-playing.php`).
 
-Endpoints default to the same `SMOOTHIEFICATOR_*` URLs as the main app (override in `overlay.html` if needed).
+### HostGator folder password + public overlay
+
+Protect the site folder in cPanel as usual, then keep these exemptions (shipped in [`.htaccess`](.htaccess) and [`api/.htaccess`](api/.htaccess)). If Password Protect Directory rewrites `.htaccess`, paste them back:
+
+**Site root `.htaccess`**
+
+```apache
+# Smoothieficator public exemptions (HostGator directory password)
+<Files "overlay.html">
+  Satisfy Any
+  Allow from all
+</Files>
+```
+
+**`api/.htaccess`**
+
+```apache
+# Smoothieficator public exemptions
+<Files "now-playing.php">
+  Satisfy Any
+  Allow from all
+</Files>
+```
+
+Do **not** exempt `songs.php` or `transport.php`.
 
 ## Development smoke check
 

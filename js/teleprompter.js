@@ -71,6 +71,37 @@ document.addEventListener("DOMContentLoaded", () => {
     return Math.max(0, Math.min(maxTimelinePosition(), positionPx));
   }
 
+  // Mirrors transport-sync speedPxPerMs: px/ms = speed/250 → seconds = 0.25 * maxPx / speed
+  function formatDurationEstimate(totalSeconds) {
+    const secs = Math.max(0, Math.floor(totalSeconds));
+    const minutes = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `~${minutes}:${String(rem).padStart(2, "0")}`;
+  }
+
+  function updateScrollDurationEstimate() {
+    const desktopEstimate = document.getElementById("scroll-duration-estimate");
+    const mobileEstimate = document.getElementById(
+      "mobile-scroll-duration-estimate"
+    );
+    const targets = [desktopEstimate, mobileEstimate].filter(Boolean);
+
+    const speed = parseInt(scrollSpeedInput?.value, 10) || 8;
+    const maxPx = maxTimelinePosition();
+    const hasSong = !!document.querySelector("#song-content .song-header");
+
+    let text = "—";
+    if (hasSong && maxPx > 0 && speed > 0) {
+      text = formatDurationEstimate((0.25 * maxPx) / speed);
+    }
+
+    targets.forEach((el) => {
+      el.textContent = text;
+    });
+  }
+
+  window.updateScrollDurationEstimate = updateScrollDurationEstimate;
+
   let lastPlayProgressRatio = 0;
 
   function setTimelinePosition(positionPx) {
@@ -176,6 +207,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Save scroll speed for current song
     saveScrollSpeedForCurrentSong();
+    updateScrollDurationEstimate();
     transportAttempt("speed").catch((error) => {
       console.warn("Failed to publish speed update", error);
     });
@@ -189,11 +221,23 @@ document.addEventListener("DOMContentLoaded", () => {
     resetScroll();
     loadSavedSongs(); // Update the saved songs array and current index
     loadZoomLevelForCurrentSong(); // Load the zoom level for the song
+    // Layout may settle after fonts/zoom; refresh estimate next frame
+    requestAnimationFrame(() => {
+      updateScrollDurationEstimate();
+    });
     if (window.transportSync && typeof window.transportSync.onSongLoaded === "function") {
       window.transportSync.onSongLoaded().catch((error) => {
         console.warn("Failed to publish song reset", error);
       });
     }
+  });
+
+  window.addEventListener("welcomeShown", () => {
+    updateScrollDurationEstimate();
+  });
+
+  window.addEventListener("resize", () => {
+    updateScrollDurationEstimate();
   });
 
   function startScrolling() {
@@ -319,6 +363,8 @@ document.addEventListener("DOMContentLoaded", () => {
         chord.style.fontSize = scaledChordSize + "rem";
       });
     }
+
+    updateScrollDurationEstimate();
   }
 
   window.applyTeleprompterZoom = updateZoom;
