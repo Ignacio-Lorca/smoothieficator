@@ -85,80 +85,132 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   await refreshSongsFromStorage();
 
-  function getUniqueSongsByPlayCount() {
+  function artistLabel(song) {
+    const name = (song.artist || "").trim();
+    return name || "Unknown";
+  }
+
+  function formatSongStatLine(song, dateValue) {
+    const dateLabel = formatMetaDate(dateValue);
+    const base = `${song.title || "Untitled"} · ${artistLabel(song)}`;
+    return dateLabel ? `${base} · ${dateLabel}` : base;
+  }
+
+  function computeWelcomeStats(songsMap) {
     const unique = [];
     const seen = new Set();
-    Object.entries(localSongs).forEach(([id, song]) => {
+    Object.entries(songsMap || {}).forEach(([id, song]) => {
       const key = `${song.title}-${song.artist}`;
       if (seen.has(key)) return;
       seen.add(key);
-      unique.push({ ...song, __songId: id, playCount: song.playCount || 0 });
+      unique.push({
+        ...song,
+        __songId: id,
+        playCount: song.playCount || 0,
+      });
     });
-    return unique;
+
+    if (unique.length === 0) return null;
+
+    const artists = new Set();
+    let totalPlays = 0;
+    let neverPlayed = 0;
+    const playsByArtist = new Map();
+    let lastPlayed = null;
+    let lastPlayedMs = -Infinity;
+    let newest = null;
+    let newestMs = -Infinity;
+
+    unique.forEach((song) => {
+      const artist = artistLabel(song);
+      artists.add(artist);
+      totalPlays += song.playCount;
+      if (song.playCount === 0) neverPlayed += 1;
+      playsByArtist.set(artist, (playsByArtist.get(artist) || 0) + song.playCount);
+
+      if (song.lastPlayedAt) {
+        const ms = new Date(song.lastPlayedAt).getTime();
+        if (!Number.isNaN(ms) && ms > lastPlayedMs) {
+          lastPlayedMs = ms;
+          lastPlayed = song;
+        }
+      }
+
+      const addedSource = song.dateAdded || song.__songId || "";
+      const addedMs = new Date(addedSource).getTime();
+      if (!Number.isNaN(addedMs) && addedMs > newestMs) {
+        newestMs = addedMs;
+        newest = song;
+      }
+    });
+
+    let topArtist = null;
+    let topArtistPlays = 0;
+    [...playsByArtist.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .forEach(([name, plays], index) => {
+        if (index === 0) {
+          topArtist = name;
+          topArtistPlays = plays;
+        }
+      });
+
+    return {
+      totalSongs: unique.length,
+      totalPlays,
+      artistCount: artists.size,
+      neverPlayed,
+      lastPlayed: lastPlayed
+        ? formatSongStatLine(lastPlayed, lastPlayed.lastPlayedAt)
+        : "—",
+      newest: newest
+        ? formatSongStatLine(newest, newest.dateAdded || newest.__songId)
+        : "—",
+      mostPlayedArtist:
+        topArtist && topArtistPlays > 0
+          ? `${topArtist} (${topArtistPlays}×)`
+          : "—",
+    };
   }
 
-  function createWelcomePlayButton(song) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "welcome-play-item";
-    button.title = `${song.title} — ${song.artist}`;
+  function renderWelcomeStats() {
+    const root = document.getElementById("welcome-stats");
+    if (!root) return;
+    const list = root.querySelector(".welcome-stats-list");
+    if (!list) return;
 
-    const title = document.createElement("span");
-    title.className = "welcome-play-item-title";
-    title.textContent = `${song.title} · ${song.artist}`;
-
-    const meta = document.createElement("span");
-    meta.className = "welcome-play-item-meta";
-    const count = song.playCount || 0;
-    meta.textContent = `${count}×`;
-
-    button.appendChild(title);
-    button.appendChild(meta);
-    button.addEventListener("click", () => {
-      displaySong({ ...song });
-    });
-    return button;
-  }
-
-  function fillWelcomePlayList(container, songs) {
-    if (!container) return;
-    container.replaceChildren();
-    songs.forEach((song) => {
-      container.appendChild(createWelcomePlayButton(song));
-    });
-  }
-
-  function renderWelcomePlayHighlights() {
-    const rows = document.getElementById("welcome-play-rows");
-    if (!rows) return;
-
-    const unique = getUniqueSongsByPlayCount();
-    if (unique.length === 0) {
-      rows.hidden = true;
+    const stats = computeWelcomeStats(localSongs);
+    if (!stats) {
+      list.replaceChildren();
+      root.hidden = true;
       return;
     }
 
-    const mostPlayed = [...unique]
-      .sort((a, b) => b.playCount - a.playCount)
-      .slice(0, 3);
-    const leastPlayed = [...unique]
-      .sort((a, b) => a.playCount - b.playCount)
-      .slice(0, 3);
+    const rows = [
+      ["Total songs", String(stats.totalSongs)],
+      ["Total plays", String(stats.totalPlays)],
+      ["Artists", String(stats.artistCount)],
+      ["Never played", String(stats.neverPlayed)],
+      ["Last played", stats.lastPlayed],
+      ["Newest", stats.newest],
+      ["Most played artist", stats.mostPlayedArtist],
+    ];
 
-    fillWelcomePlayList(
-      rows.querySelector('[data-welcome-list="most"]'),
-      mostPlayed
-    );
-    fillWelcomePlayList(
-      rows.querySelector('[data-welcome-list="least"]'),
-      leastPlayed
-    );
-    rows.hidden = false;
+    list.replaceChildren();
+    rows.forEach(([label, value]) => {
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      list.appendChild(dt);
+      list.appendChild(dd);
+    });
+    root.hidden = false;
   }
 
-  window.renderWelcomePlayHighlights = renderWelcomePlayHighlights;
-  document.addEventListener("welcomeShown", renderWelcomePlayHighlights);
-  renderWelcomePlayHighlights();
+  window.renderWelcomeStats = renderWelcomeStats;
+  document.addEventListener("welcomeShown", renderWelcomeStats);
+  renderWelcomeStats();
 
   // Listen for the manual extraction event
   document.addEventListener("songExtracted", (event) => {
@@ -1784,5 +1836,5 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Initialize saved songs UI from remote/local storage.
   updateSavedSongsDropdown();
-  renderWelcomePlayHighlights();
+  renderWelcomeStats();
 });

@@ -985,63 +985,35 @@ kbd {
   font-size: 1rem;
 }
 
-.welcome-play-rows {
+.welcome-stats {
   margin-top: 1.5rem;
   padding-top: 1.25rem;
   border-top: 1px solid #444;
   text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 1.1rem;
 }
 
-.welcome-play-heading {
-  margin: 0 0 0.45rem;
-  font-size: 0.85rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #ffc107;
+.welcome-stats-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 1rem;
+  margin: 0;
+  font-size: 0.9rem;
 }
 
-.welcome-play-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
+.welcome-stats-list dt {
+  margin: 0;
+  color: #999;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.welcome-play-item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  width: 100%;
-  padding: 0.45rem 0.6rem;
-  border: 1px solid #444;
-  border-radius: 4px;
-  background: #1f1f1f;
+.welcome-stats-list dd {
+  margin: 0;
   color: #eee;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.welcome-play-item:hover {
-  border-color: #ffc107;
-  background: #2a2a2a;
-}
-
-.welcome-play-item-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.welcome-play-item-meta {
-  flex-shrink: 0;
-  font-size: 0.8rem;
-  color: #999;
 }
 
 /* Import/Export Styling */
