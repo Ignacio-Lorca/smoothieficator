@@ -15,34 +15,52 @@
   let ctx = null;
 
   const CLIENT_SOURCE_STORAGE_KEY = "smoothieficator-client-source-id";
-  const MEAT_CLIENT_ID_PATTERN = /^meat-[a-z]+-[a-z0-9]{4}$/;
-  const MEAT_PRODUCTS = [
+  const MEAT_CLIENT_ID_PATTERN = /^ms-[a-z]+-[a-z]+-[a-z0-9]{4}$/;
+  const BAND_NAME_LEFT = [
+    "meat",
+    "beef",
+    "pork",
     "bacon",
-    "ham",
-    "sausage",
-    "brisket",
-    "pastrami",
-    "salami",
-    "pepperoni",
-    "hotdog",
-    "meatball",
-    "ribs",
-    "steak",
-    "jerky",
-    "bologna",
-    "pattie",
+    "chili",
+    "smoked",
+    "spicy",
+    "juicy",
+    "rare",
+    "grilled",
+    "hot",
+    "cold",
+    "wild",
+    "prime",
+  ];
+  const BAND_NAME_RIGHT = [
+    "smoothie",
+    "gravy",
+    "sandwich",
+    "platter",
+    "stack",
+    "bowl",
+    "melt",
+    "rub",
     "chop",
-    "wing",
+    "patty",
+    "links",
+    "ribs",
+    "jerky",
+    "stew",
   ];
 
+  function pickRandom(list) {
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
   function generateMeatClientId() {
-    const product =
-      MEAT_PRODUCTS[Math.floor(Math.random() * MEAT_PRODUCTS.length)];
+    const left = pickRandom(BAND_NAME_LEFT);
+    const right = pickRandom(BAND_NAME_RIGHT);
     let suffix = Math.random().toString(36).slice(2, 6);
     while (suffix.length < 4) {
       suffix += Math.random().toString(36).slice(2, 3);
     }
-    return `meat-${product}-${suffix.slice(0, 4)}`;
+    return `ms-${left}-${right}-${suffix.slice(0, 4)}`;
   }
 
   function getOrCreateClientSourceId() {
@@ -102,11 +120,18 @@
     return (state.positionPx || 0) + elapsed * speedPxPerMs(state.speed || 8);
   }
 
+  function titleCaseWord(word) {
+    if (!word) return "";
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  }
+
   function shortClientId(id) {
     const value = String(id || "");
     if (!value) return "--------";
-    const meatMatch = value.match(/^meat-([a-z]+-[a-z0-9]{4})$/);
-    if (meatMatch) return meatMatch[1];
+    const bandMatch = value.match(/^ms-([a-z]+)-([a-z]+)-[a-z0-9]{4}$/);
+    if (bandMatch) {
+      return `${titleCaseWord(bandMatch[1])} ${titleCaseWord(bandMatch[2])}`;
+    }
     return value.slice(-8);
   }
 
