@@ -205,22 +205,73 @@ button:hover {
   right: 0;
   left: auto;
   min-width: 280px;
-  max-width: min(320px, calc(100vw - 16px));
+  max-width: min(340px, calc(100vw - 16px));
   max-height: 80vh;
   overflow-y: auto;
+  padding: 10px 12px 12px;
 }
 
 .tools-menu-section + .tools-menu-section {
   border-top: 1px solid #444;
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
 }
 
 .tools-menu-heading {
-  font-size: 0.85rem;
+  font-size: 0.75rem;
   color: #ffc107;
-  margin: 0 0 8px;
-  font-weight: bold;
+  margin: 0 0 6px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tools-menu-item {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 4px;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid #444;
+  border-radius: 4px;
+  background: #1f1f1f;
+  color: #eee;
+  font: inherit;
+  font-size: 0.92rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tools-menu-item:hover:not(:disabled) {
+  border-color: #ffc107;
+  background: #2a2a2a;
+}
+
+.tools-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tools-menu-item.primary {
+  background: #333;
+  border-color: #555;
+}
+
+.tools-menu-item-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tools-menu-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 6px;
+  padding: 0.45rem 0.35rem;
+  color: #eee;
+  font-size: 0.92rem;
+  cursor: pointer;
 }
 
 .sync-status-panel {
@@ -727,8 +778,10 @@ button:hover {
 .tools-menu-content .chord-diagram-toggle {
   display: flex;
   width: 100%;
-  padding: 2px 0;
-  font-size: 0.9rem;
+  padding: 0.45rem 0.35rem;
+  font-size: 0.92rem;
+  color: #eee;
+  white-space: normal;
 }
 
 .verse,
@@ -1378,26 +1431,30 @@ kbd {
 
 /* Mobile Menu Sections */
 .mobile-menu-section {
-  margin-bottom: 20px;
+  margin-bottom: 18px;
   border-bottom: 1px solid #444;
-  padding-bottom: 20px;
+  padding-bottom: 16px;
 }
 
 .mobile-menu-section h3 {
   color: #ffc107;
-  margin-bottom: 15px;
-  font-size: 1.1rem;
+  margin: 0 0 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .mobile-menu-button {
-  display: block;
+  display: flex;
+  align-items: center;
   width: 100%;
   background-color: #333;
   color: white;
-  border: none;
+  border: 1px solid #444;
   border-radius: 4px;
   padding: 12px 15px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   text-align: left;
   font-size: 1rem;
   cursor: pointer;
@@ -1412,6 +1469,56 @@ kbd {
 .mobile-menu-button:hover,
 .mobile-menu-button:active {
   background-color: #444;
+  border-color: #ffc107;
+}
+
+.mobile-menu-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mobile-menu-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 12px 15px;
+  box-sizing: border-box;
+  background-color: #333;
+  border: 1px solid #444;
+  border-radius: 4px;
+  color: white;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.mobile-shortcuts-panel {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  background: #222;
+  border: 1px solid #444;
+  border-radius: 4px;
+  color: #ccc;
+  font-size: 0.9rem;
+}
+
+.mobile-shortcuts-panel ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.mobile-shortcuts-panel li {
+  margin-bottom: 0.35rem;
+}
+
+.mobile-shortcuts-panel kbd {
+  display: inline-block;
+  padding: 0.1rem 0.35rem;
+  border: 1px solid #555;
+  border-radius: 3px;
+  background: #333;
+  font-size: 0.8rem;
 }
 
 /* Mobile Manual Form */

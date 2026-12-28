@@ -1,9 +1,9 @@
 // Safe song rendering (escape user text; controlled markup only)
 (function () {
-  const SECTION_REGEX =
-    /\[(Verse|Chorus|Bridge|Intro|Outro|Pre-Chorus|Interlude|Solo)(?:\s*\d+|\s+[^\]]*)*\]/g;
   const CHORD_TAG_REGEX = /\[ch\](.*?)\[\/ch\]/g;
   const LEGACY_SECTION_HTML = /<div class="section-title">[^<]+<\/div>/g;
+  // Any full-line [Label] is a section (must match lineElToRaw serialize)
+  const SECTION_LINE_REGEX = /^\[([^\]]+)\]$/;
 
   function escapeHtml(text) {
     return String(text ?? "")
@@ -76,12 +76,19 @@
     body.replaceChildren();
 
     const lines = normalized.split("\n");
+    // Trailing empty split entries become accumulating spacers on rebuild
+    while (lines.length > 0 && lines[lines.length - 1] === "") {
+      lines.pop();
+    }
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const sectionMatch = line.match(
-        /^\[((?:Verse|Chorus|Bridge|Intro|Outro|Pre-Chorus|Interlude|Solo)(?:\s*\d+|\s+[^\]]*)*)\]$/
-      );
+      // Chord lines take priority over section (e.g. [ch]Am[/ch] is not a section)
+      if (/\[ch\].*\[\/ch\]/.test(line)) {
+        appendChordLine(body, line, options);
+        continue;
+      }
 
+      const sectionMatch = line.match(SECTION_LINE_REGEX);
       if (sectionMatch) {
         const sectionDiv = document.createElement("div");
         sectionDiv.className = "section-title";
@@ -90,9 +97,7 @@
         continue;
       }
 
-      if (/\[ch\].*\[\/ch\]/.test(line)) {
-        appendChordLine(body, line, options);
-      } else if (line.trim() === "") {
+      if (line.trim() === "") {
         const spacer = document.createElement("div");
         spacer.className = "spacer";
         // Spacers need a visible line box while editing
@@ -203,38 +208,60 @@
         node.classList.contains("chord")
       ) {
         result += `[ch]${node.textContent}[/ch]`;
-      } else if (node.textContent) {
-        result += node.textContent;
+      } else if (
+        node.nodeType === Node.ELEMENT_NODE &&
+        node.classList &&
+        node.classList.contains("chord-diagram")
+      ) {
+        /* skip diagram SVG in raw export */
+      } else if (node.textContent && !(node.classList && node.classList.contains("chord-diagram"))) {
+        // Ignore pure diagram wrappers; keep other text
+        if (!node.querySelector || !node.querySelector(".chord-diagram-svg")) {
+          result += node.textContent;
+        }
       }
     });
     return result;
   }
 
+  function lineElToRaw(line) {
+    if (!line || line.nodeType !== Node.ELEMENT_NODE) return "";
+    if (line.classList.contains("section-title")) {
+      return `[${line.textContent.trim()}]`;
+    }
+    // Any line with chord spans must serialize as [ch] tags (even if still lyric-line)
+    if (
+      line.classList.contains("chord-line") ||
+      line.querySelector(".chord") ||
+      /\[ch\].*\[\/ch\]/.test(line.innerHTML || "")
+    ) {
+      return chordLineToRaw(line);
+    }
+    if (line.classList.contains("lyric-line")) {
+      const text = (line.textContent || "").replace(/\u00a0/g, " ");
+      if (text === "\n" || text === "") return "";
+      return text;
+    }
+    if (line.classList.contains("spacer")) {
+      return "";
+    }
+    if (line.tagName === "DIV") {
+      return (line.textContent || "").replace(/\u00a0/g, " ").trimEnd();
+    }
+    return "";
+  }
+
   function extractRawContentFromDom(songBody) {
-    let rawContent = "";
-    // Only top-level line divs — ignore nested contentEditable artifacts
+    const lines = [];
     Array.from(songBody.children || []).forEach((line) => {
       if (line.nodeType !== Node.ELEMENT_NODE) return;
-      if (line.classList.contains("section-title")) {
-        rawContent += `[${line.textContent.trim()}]\n`;
-      } else if (line.classList.contains("chord-line")) {
-        rawContent += `${chordLineToRaw(line)}\n`;
-      } else if (line.classList.contains("lyric-line")) {
-        const text = line.textContent.replace(/\u00a0/g, " ");
-        rawContent += `${text === "\n" || text === "" ? "" : text}\n`;
-      } else if (line.classList.contains("spacer")) {
-        rawContent += "\n";
-      } else if (line.tagName === "DIV") {
-        // Fallback for browser-inserted divs while editing
-        const text = (line.textContent || "").replace(/\u00a0/g, " ").trimEnd();
-        if (/\[ch\].*\[\/ch\]/.test(line.innerHTML) || line.querySelector(".chord")) {
-          rawContent += `${chordLineToRaw(line)}\n`;
-        } else {
-          rawContent += `${text}\n`;
-        }
-      }
+      lines.push(lineElToRaw(line));
     });
-    return rawContent.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    // Drop trailing spacers/empty lines so extract→rebuild does not grow blanks
+    while (lines.length > 0 && lines[lines.length - 1] === "") {
+      lines.pop();
+    }
+    return lines.join("\n").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   }
 
   window.songRender = {
@@ -242,5 +269,7 @@
     renderSongToContainer,
     renderSongBodyOnly,
     extractRawContentFromDom,
+    lineElToRaw,
+    chordLineToRaw,
   };
 })();

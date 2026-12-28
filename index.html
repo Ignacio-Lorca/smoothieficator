@@ -131,9 +131,9 @@
               </li>
               <li><kbd>Q</kbd>/<kbd>W</kbd> - Decrease/increase zoom</li>
               <li><kbd>←</kbd><kbd>→</kbd> - Previous/Next song</li>
-              <li><kbd>A</kbd> - Tools menu (Add song)</li>
-              <li><kbd>S</kbd> - Saved songs browser</li>
-              <li><kbd>I</kbd> - Tools menu (Import/Export)</li>
+              <li><kbd>A</kbd> - Open menu (Add)</li>
+              <li><kbd>S</kbd> - Song library</li>
+              <li><kbd>I</kbd> - Open menu (Library)</li>
               <li><kbd>K</kbd> - Show shortcuts</li>
             </ul>
           </div>
@@ -165,33 +165,40 @@
             type="button"
             class="dropdown-button hamburger-menu-button"
             id="tools-menu-button"
-            title="Add song, import, export, show chords"
-            aria-label="Tools menu"
+            title="Menu"
+            aria-label="Menu"
           >
             <i class="fas fa-bars"></i>
           </button>
           <div class="dropdown-content tools-menu-content hidden" id="tools-menu-content">
-            <section class="tools-menu-section">
-              <label
-                class="chord-diagram-toggle"
-                title="Show guitar chord fingering diagrams next to chord names"
-              >
-                <input type="checkbox" id="show-chord-diagrams" checked />
-                Show Chords
-              </label>
-              <button
-                type="button"
-                id="release-control-button"
-                class="primary-button compact-button"
-                disabled
-                title="Release conductor control so another device can take over"
-              >
-                Release control
+            <section class="tools-menu-section" data-menu-section="navigate">
+              <h3 class="tools-menu-heading">Navigate</h3>
+              <button type="button" class="tools-menu-item" id="menu-home">
+                Home
+              </button>
+              <button type="button" class="tools-menu-item" id="menu-library">
+                Song library
               </button>
             </section>
 
-            <section id="extract-dropdown" class="tools-menu-section">
-              <h3 class="tools-menu-heading">Add Song</h3>
+            <section class="tools-menu-section" data-menu-section="song">
+              <h3 class="tools-menu-heading">Song</h3>
+              <button
+                type="button"
+                class="tools-menu-item"
+                id="menu-edit"
+                disabled
+              >
+                Edit
+              </button>
+            </section>
+
+            <section
+              id="extract-dropdown"
+              class="tools-menu-section"
+              data-menu-section="add"
+            >
+              <h3 class="tools-menu-heading">Add</h3>
               <div class="tabs">
                 <button class="tab-button active" data-tab="copy-paste">
                   Copy-Paste
@@ -202,8 +209,8 @@
               </div>
 
               <div id="copy-paste-content">
-                <button id="extract-button" class="primary-button compact-button">
-                  Add Song from Clipboard
+                <button id="extract-button" class="tools-menu-item primary">
+                  From clipboard
                 </button>
               </div>
 
@@ -229,27 +236,33 @@
                     placeholder="Optional: paste chords and lyrics (or leave blank to edit visually)"
                   ></textarea>
                 </div>
-                <button id="manual-extract-button" class="primary-button">
-                  Create Song
+                <button id="manual-extract-button" class="tools-menu-item primary">
+                  Create song
                 </button>
               </div>
             </section>
 
-            <section id="import-export-dropdown" class="tools-menu-section">
-              <h3 class="tools-menu-heading">Import / Export</h3>
+            <section
+              id="import-export-dropdown"
+              class="tools-menu-section"
+              data-menu-section="library"
+            >
+              <h3 class="tools-menu-heading">Library</h3>
               <div id="import-export-container">
-                <div class="button-row">
+                <div class="tools-menu-item-row">
                   <button
+                    type="button"
                     id="export-songs-button"
-                    class="primary-button compact-button"
+                    class="tools-menu-item"
                   >
-                    Export Songs
+                    Export songs
                   </button>
                   <button
+                    type="button"
                     id="import-songs-button"
-                    class="primary-button compact-button"
+                    class="tools-menu-item"
                   >
-                    Import Songs
+                    Import songs
                   </button>
                 </div>
                 <input
@@ -264,6 +277,33 @@
                   style="margin-top: 10px; font-size: 0.9rem"
                 ></div>
               </div>
+            </section>
+
+            <section class="tools-menu-section" data-menu-section="display">
+              <h3 class="tools-menu-heading">Display</h3>
+              <label
+                class="chord-diagram-toggle tools-menu-toggle"
+                title="Show guitar chord fingering diagrams next to chord names"
+              >
+                <input type="checkbox" id="show-chord-diagrams" checked />
+                Show chord diagrams
+              </label>
+              <button type="button" class="tools-menu-item" id="menu-shortcuts">
+                Keyboard shortcuts
+              </button>
+            </section>
+
+            <section class="tools-menu-section" data-menu-section="sync">
+              <h3 class="tools-menu-heading">Sync</h3>
+              <button
+                type="button"
+                id="release-control-button"
+                class="tools-menu-item"
+                disabled
+                title="Release conductor control so another device can take over"
+              >
+                Release control
+              </button>
             </section>
           </div>
         </div>
@@ -292,36 +332,78 @@
             <h2>Menu</h2>
           </div>
 
-          <!-- Add Song Section -->
-          <div class="mobile-menu-section">
-            <h3>Add Song</h3>
-            <button class="mobile-menu-button" id="mobile-add-clipboard">
-              <i class="fas fa-paste"></i> Add Song from Clipboard
+          <div class="mobile-menu-section" data-menu-section="navigate">
+            <h3>Navigate</h3>
+            <button class="mobile-menu-button" id="mobile-menu-home" type="button">
+              <i class="fas fa-home"></i> Home
             </button>
-            <button class="mobile-menu-button" id="mobile-add-manual">
-              <i class="fas fa-edit"></i> Add Song Manually
-            </button>
-          </div>
-
-          <!-- Saved Songs Section -->
-          <div class="mobile-menu-section">
-            <h3>Song Management</h3>
-            <button class="mobile-menu-button" id="mobile-saved-songs">
-              <i class="fas fa-list"></i> Saved Songs
-            </button>
-            <button class="mobile-menu-button" id="mobile-export">
-              <i class="fas fa-download"></i> Export Songs
-            </button>
-            <button class="mobile-menu-button" id="mobile-import">
-              <i class="fas fa-upload"></i> Import Songs
+            <button class="mobile-menu-button" id="mobile-saved-songs" type="button">
+              <i class="fas fa-list"></i> Song library
             </button>
           </div>
 
-          <!-- Other Controls Section -->
-          <div class="mobile-menu-section">
-            <h3>Other Controls</h3>
-            <button class="mobile-menu-button" id="mobile-edit-mode">
-              <i class="fas fa-edit"></i> Toggle Edit Mode
+          <div class="mobile-menu-section" data-menu-section="song">
+            <h3>Song</h3>
+            <button
+              class="mobile-menu-button"
+              id="mobile-edit-mode"
+              type="button"
+              disabled
+            >
+              <i class="fas fa-pen"></i> Edit
+            </button>
+          </div>
+
+          <div class="mobile-menu-section" data-menu-section="add">
+            <h3>Add</h3>
+            <button class="mobile-menu-button" id="mobile-add-clipboard" type="button">
+              <i class="fas fa-paste"></i> From clipboard
+            </button>
+            <button class="mobile-menu-button" id="mobile-add-manual" type="button">
+              <i class="fas fa-plus"></i> Manual…
+            </button>
+          </div>
+
+          <div class="mobile-menu-section" data-menu-section="library">
+            <h3>Library</h3>
+            <button class="mobile-menu-button" id="mobile-export" type="button">
+              <i class="fas fa-download"></i> Export songs
+            </button>
+            <button class="mobile-menu-button" id="mobile-import" type="button">
+              <i class="fas fa-upload"></i> Import songs
+            </button>
+          </div>
+
+          <div class="mobile-menu-section" data-menu-section="display">
+            <h3>Display</h3>
+            <label class="mobile-menu-toggle" title="Show guitar chord fingering diagrams">
+              <input type="checkbox" id="mobile-show-chord-diagrams" checked />
+              Show chord diagrams
+            </label>
+            <button class="mobile-menu-button" id="mobile-menu-shortcuts" type="button">
+              <i class="fas fa-keyboard"></i> Keyboard shortcuts
+            </button>
+            <div id="mobile-shortcuts-panel" class="mobile-shortcuts-panel hidden">
+              <ul>
+                <li><kbd>Space</kbd> Start/Stop</li>
+                <li><kbd>↑</kbd><kbd>↓</kbd> Manual scroll</li>
+                <li><kbd>E</kbd> Edit</li>
+                <li><kbd>S</kbd> Song library</li>
+                <li><kbd>+</kbd>/<kbd>-</kbd> Speed</li>
+                <li><kbd>Q</kbd>/<kbd>W</kbd> Zoom</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="mobile-menu-section" data-menu-section="sync">
+            <h3>Sync</h3>
+            <button
+              class="mobile-menu-button"
+              id="mobile-release-control"
+              type="button"
+              disabled
+            >
+              <i class="fas fa-unlink"></i> Release control
             </button>
           </div>
         </div>
@@ -429,7 +511,10 @@
               </li>
               <li>Manually enter song title, artist, and lyrics with chords</li>
             </ul>
-            <p>Use keyboard shortcuts (<kbd>K</kbd>) for quick navigation</p>
+            <p>
+              Use the menu (☰) for all main actions, or keyboard shortcuts
+              (<kbd>K</kbd>)
+            </p>
             <div class="welcome-stats" id="welcome-stats" hidden>
               <dl class="welcome-stats-list"></dl>
             </div>

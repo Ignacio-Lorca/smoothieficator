@@ -47,15 +47,89 @@ document.addEventListener("DOMContentLoaded", function () {
       shortcutsPopup.classList.add("hidden");
     }
 
-    if (options.scrollToImport) {
-      const importSection = document.getElementById("import-export-dropdown");
-      if (importSection) {
-        importSection.scrollIntoView({ block: "nearest" });
+    const sectionKey =
+      options.section ||
+      (options.scrollToImport ? "library" : null) ||
+      (options.scrollToAdd ? "add" : null);
+    if (sectionKey) {
+      const section = toolsMenuContent.querySelector(
+        `[data-menu-section="${sectionKey}"]`
+      );
+      if (section) {
+        section.scrollIntoView({ block: "nearest" });
       }
     }
   };
 
   window.closeToolsMenu = closeToolsMenu;
+
+  function songIsOpenForMenu() {
+    return !!document.querySelector("#song-content .song-header");
+  }
+
+  function updateMenuSongActions() {
+    const canEdit = songIsOpenForMenu();
+    const menuEdit = document.getElementById("menu-edit");
+    if (menuEdit) {
+      menuEdit.disabled = !canEdit;
+    }
+    const mobileEdit = document.getElementById("mobile-edit-mode");
+    if (mobileEdit) {
+      mobileEdit.disabled = !canEdit;
+    }
+  }
+
+  window.updateMenuSongActions = updateMenuSongActions;
+
+  function wireDesktopMenuActions() {
+    const menuHome = document.getElementById("menu-home");
+    if (menuHome) {
+      menuHome.addEventListener("click", () => {
+        closeToolsMenu();
+        if (typeof window.goToInitialScreen === "function") {
+          window.goToInitialScreen();
+        }
+      });
+    }
+
+    const menuLibrary = document.getElementById("menu-library");
+    if (menuLibrary) {
+      menuLibrary.addEventListener("click", () => {
+        closeToolsMenu();
+        if (typeof window.showFullscreenSavedSongs === "function") {
+          window.showFullscreenSavedSongs();
+        }
+      });
+    }
+
+    const menuEdit = document.getElementById("menu-edit");
+    if (menuEdit) {
+      menuEdit.addEventListener("click", () => {
+        if (menuEdit.disabled) return;
+        closeToolsMenu();
+        if (typeof window.enableEditMode === "function") {
+          window.enableEditMode();
+        }
+      });
+    }
+
+    const menuShortcuts = document.getElementById("menu-shortcuts");
+    if (menuShortcuts) {
+      menuShortcuts.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeToolsMenu();
+        const shortcutsPopup = document.getElementById("shortcuts-popup");
+        if (shortcutsPopup) {
+          shortcutsPopup.classList.remove("hidden");
+        }
+      });
+    }
+  }
+
+  wireDesktopMenuActions();
+  updateMenuSongActions();
+  window.addEventListener("songLoaded", updateMenuSongActions);
+  document.addEventListener("welcomeShown", updateMenuSongActions);
 
   if (toolsMenuBtn && toolsMenuContent) {
     toolsMenuBtn.addEventListener("click", (e) => {
@@ -106,6 +180,7 @@ document.addEventListener("DOMContentLoaded", function () {
   const extractButton = document.getElementById("extract-button");
   if (extractButton) {
     extractButton.addEventListener("click", () => {
+      closeToolsMenu();
       // Show the info popup the first time
       if (!localStorage.getItem("extractionInfoShown")) {
         localStorage.setItem("extractionInfoShown", "true");

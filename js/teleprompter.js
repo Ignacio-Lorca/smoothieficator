@@ -463,7 +463,78 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function promoteBrowserEditNode(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
+    if (
+      node.classList.contains("lyric-line") ||
+      node.classList.contains("chord-line") ||
+      node.classList.contains("section-title") ||
+      node.classList.contains("spacer")
+    ) {
+      return;
+    }
+    if (node.tagName === "DIV" || node.tagName === "P") {
+      if (node.querySelector(".chord")) {
+        node.className = "chord-line";
+      } else {
+        node.className = "lyric-line";
+        if (!(node.textContent || "").trim() && !node.querySelector("br")) {
+          node.innerHTML = "<br>";
+        }
+      }
+    }
+  }
+
+  // contentEditable often inserts bare text nodes / unclassed <div>s; extract only
+  // reads element children, so wrap orphans before any raw read or Enter/paste.
+  function normalizeEditDomStructure() {
+    if (!editBody) return;
+
+    const snapshot = Array.from(editBody.childNodes);
+    let pending = [];
+
+    const flushPending = (beforeNode) => {
+      if (pending.length === 0) return;
+      const lyric = document.createElement("div");
+      lyric.className = "lyric-line";
+      pending.forEach((n) => lyric.appendChild(n));
+      const text = (lyric.textContent || "").replace(/\u00a0/g, " ");
+      if (!text.trim() && !lyric.querySelector("br")) {
+        lyric.innerHTML = "<br>";
+      }
+      if (beforeNode) {
+        editBody.insertBefore(lyric, beforeNode);
+      } else {
+        editBody.appendChild(lyric);
+      }
+      pending = [];
+    };
+
+    snapshot.forEach((node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (node.textContent === "") {
+          node.remove();
+          return;
+        }
+        pending.push(node);
+        return;
+      }
+      if (node.nodeType === Node.ELEMENT_NODE && node.tagName === "BR") {
+        pending.push(node);
+        return;
+      }
+      flushPending(node);
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        promoteBrowserEditNode(node);
+      }
+    });
+    flushPending(null);
+  }
+
   function getEditRawContent() {
+    if (editBody) {
+      normalizeEditDomStructure();
+    }
     if (
       editBody &&
       window.songRender &&
@@ -491,52 +562,438 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  function insertChordAtSelection() {
-    if (!editBody) return;
-    const chordName = prompt("Chord name (e.g. Am, F#m7):");
-    if (!chordName || !chordName.trim()) return;
-    const span = document.createElement("span");
-    span.className = "chord";
-    span.textContent = chordName.trim();
-
-    const selection = window.getSelection();
-    if (selection && selection.rangeCount > 0 && editBody.contains(selection.anchorNode)) {
-      const range = selection.getRangeAt(0);
-      range.deleteContents();
-      range.insertNode(span);
-      range.setStartAfter(span);
-      range.collapse(true);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    } else {
-      let line = editBody.querySelector(".chord-line:last-of-type");
-      if (!line) {
-        line = document.createElement("div");
-        line.className = "chord-line";
-        editBody.appendChild(line);
-      }
-      line.appendChild(span);
+  function rawFromLineEl(lineEl) {
+    if (
+      window.songRender &&
+      typeof window.songRender.lineElToRaw === "function"
+    ) {
+      return window.songRender.lineElToRaw(lineEl);
     }
-  }
-
-  function insertSectionAtSelection() {
-    if (!editBody) return;
-    const label = prompt("Section name (e.g. Verse 1, Chorus):", "Verse 1");
-    if (!label || !label.trim()) return;
-    const section = document.createElement("div");
-    section.className = "section-title";
-    section.textContent = label.trim();
-    editBody.insertBefore(section, editBody.firstChild);
+    return (lineEl?.textContent || "").replace(/\u00a0/g, " ");
   }
 
   function getTopLevelEditLine(node) {
     if (!editBody || !node) return null;
+    if (node === editBody) return null;
     let current = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
     while (current && current !== editBody && current.parentElement !== editBody) {
       current = current.parentElement;
     }
     if (current && current.parentElement === editBody) return current;
     return null;
+  }
+
+  function measureOffsetInLine(lineEl, focusNode, focusOffset) {
+    if (!lineEl) return 0;
+
+    // Section raw is [Label] while the DOM shows Label only
+    if (lineEl.classList.contains("section-title")) {
+      const label = (lineEl.textContent || "").replace(/\u00a0/g, " ").trim();
+      const taggedLen = `[${label}]`.length;
+      if (focusNode === lineEl) {
+        return focusOffset <= 0 ? 0 : taggedLen;
+      }
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(lineEl);
+        range.setEnd(focusNode, focusOffset);
+        const visible = range.toString().replace(/\u00a0/g, " ").length;
+        return Math.min(1 + visible, taggedLen);
+      } catch {
+        return taggedLen;
+      }
+    }
+
+    const isChordish =
+      lineEl.classList.contains("chord-line") || !!lineEl.querySelector(".chord");
+
+    if (!isChordish) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(lineEl);
+        range.setEnd(focusNode, focusOffset);
+        return range.toString().replace(/\u00a0/g, " ").length;
+      } catch {
+        return rawFromLineEl(lineEl).length;
+      }
+    }
+
+    let offset = 0;
+    let stopped = false;
+
+    const visit = (node) => {
+      if (stopped) return;
+      if (node === focusNode) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          offset += Math.min(focusOffset, (node.textContent || "").length);
+        } else if (node.classList?.contains("chord")) {
+          const name = node.textContent || "";
+          offset += focusOffset > 0 ? `[ch]${name}[/ch]`.length : 0;
+        }
+        stopped = true;
+        return;
+      }
+
+      if (node.nodeType === Node.TEXT_NODE) {
+        offset += (node.textContent || "").length;
+        return;
+      }
+
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+      if (node.classList.contains("chord-diagram")) return;
+
+      if (node.classList.contains("chord")) {
+        if (node.contains(focusNode)) {
+          const name = node.textContent || "";
+          offset += "[ch]".length;
+          for (const child of node.childNodes) {
+            visit(child);
+            if (stopped) return;
+          }
+          if (!stopped) {
+            offset += "[/ch]".length;
+            stopped = true;
+          }
+          return;
+        }
+        offset += `[ch]${node.textContent || ""}[/ch]`.length;
+        return;
+      }
+
+      if (node.classList.contains("chord-block")) {
+        for (const child of node.childNodes) {
+          visit(child);
+          if (stopped) return;
+        }
+        return;
+      }
+
+      for (const child of node.childNodes) {
+        visit(child);
+        if (stopped) return;
+      }
+    };
+
+    visit(lineEl);
+    return offset;
+  }
+
+  function measurePointInRaw(focusNode, focusOffset) {
+    if (!editBody || !focusNode) return 0;
+
+    const children = Array.from(editBody.children);
+    if (children.length === 0) return 0;
+
+    // Selection directly on editBody: offset is a childNode index
+    if (focusNode === editBody) {
+      const childNodes = Array.from(editBody.childNodes);
+      const stopAt = Math.min(focusOffset, childNodes.length);
+      let charIndex = 0;
+      for (let i = 0; i < stopAt; i++) {
+        const n = childNodes[i];
+        if (n.nodeType === Node.ELEMENT_NODE && n.parentElement === editBody) {
+          charIndex += rawFromLineEl(n).length + 1;
+        }
+      }
+      return charIndex;
+    }
+
+    const lineEl = getTopLevelEditLine(focusNode);
+    if (!lineEl) {
+      let charIndex = 0;
+      for (let i = 0; i < children.length; i++) {
+        charIndex += rawFromLineEl(children[i]).length;
+        if (i < children.length - 1) charIndex += 1;
+      }
+      return charIndex;
+    }
+
+    const lineIndex = children.indexOf(lineEl);
+    if (lineIndex < 0) return 0;
+
+    let charIndex = 0;
+    for (let i = 0; i < lineIndex; i++) {
+      charIndex += rawFromLineEl(children[i]).length + 1;
+    }
+
+    let node = focusNode;
+    let offset = focusOffset;
+    if (node.nodeType === Node.ELEMENT_NODE && node.tagName === "BR") {
+      node = lineEl;
+      offset = 0;
+    }
+
+    return charIndex + Math.max(0, measureOffsetInLine(lineEl, node, offset));
+  }
+
+  function getCaretCharIndexInRaw() {
+    // Normalize first so orphan typed text becomes real line elements
+    const raw = getEditRawContent();
+    if (!editBody) return raw.length;
+
+    const selection = window.getSelection();
+    if (
+      !selection ||
+      selection.rangeCount === 0 ||
+      !editBody.contains(selection.anchorNode)
+    ) {
+      return raw.length;
+    }
+
+    return Math.min(
+      measurePointInRaw(selection.anchorNode, selection.anchorOffset),
+      raw.length
+    );
+  }
+
+  function getEditSelectionRawRange() {
+    const range = getEditContextRange();
+    if (!editBody) {
+      return { start: 0, end: 0, raw: "", selected: "" };
+    }
+
+    let startNode = null;
+    let startOffset = 0;
+    let endNode = null;
+    let endOffset = 0;
+    let hadRange = false;
+
+    if (range && editBody.contains(range.commonAncestorContainer)) {
+      startNode = range.startContainer;
+      startOffset = range.startOffset;
+      endNode = range.endContainer;
+      endOffset = range.endOffset;
+      hadRange = true;
+    }
+
+    // Normalize + extract after capturing endpoints (nodes usually survive wrap)
+    const raw = getEditRawContent();
+
+    let start;
+    let end;
+    if (
+      hadRange &&
+      startNode &&
+      endNode &&
+      editBody.contains(startNode) &&
+      editBody.contains(endNode)
+    ) {
+      start = measurePointInRaw(startNode, startOffset);
+      end = measurePointInRaw(endNode, endOffset);
+    } else {
+      const caret = Math.min(
+        measurePointInRaw(
+          window.getSelection()?.anchorNode,
+          window.getSelection()?.anchorOffset || 0
+        ),
+        raw.length
+      );
+      start = caret;
+      end = caret;
+    }
+
+    if (start > end) {
+      const tmp = start;
+      start = end;
+      end = tmp;
+    }
+    start = Math.max(0, Math.min(start, raw.length));
+    end = Math.max(0, Math.min(end, raw.length));
+
+    return {
+      start,
+      end,
+      raw,
+      selected: raw.slice(start, end),
+    };
+  }
+
+  function spliceRawRange(raw, start, end, insertText) {
+    const lo = Math.max(0, Math.min(start, end, raw.length));
+    const hi = Math.max(0, Math.min(Math.max(start, end), raw.length));
+    const insert = insertText || "";
+    return {
+      merged: raw.slice(0, lo) + insert + raw.slice(hi),
+      caretAfter: lo + insert.length,
+    };
+  }
+
+  function stripSectionLabelBrackets(label) {
+    let text = (label || "").trim();
+    while (text.startsWith("[") && text.endsWith("]") && text.length > 2) {
+      text = text.slice(1, -1).trim();
+    }
+    return text;
+  }
+
+  function buildSectionInsert(raw, start, end, label) {
+    const before = raw.slice(0, start);
+    const after = raw.slice(end);
+    const needsLead = before.length > 0 && !before.endsWith("\n");
+    const needsTrail = after.length > 0 && !after.startsWith("\n");
+    return `${needsLead ? "\n" : ""}[${label}]${needsTrail ? "\n" : ""}`;
+  }
+
+  function setCaretInLineEl(lineEl, offset) {
+    if (!lineEl || !editBody) return;
+    const selection = window.getSelection();
+    let target = Math.max(0, offset);
+
+    // Map tagged [Label] offset back to visible Label text
+    if (lineEl.classList.contains("section-title")) {
+      const label = (lineEl.textContent || "").replace(/\u00a0/g, " ").trim();
+      if (target <= 0) target = 0;
+      else if (target >= `[${label}]`.length) target = label.length;
+      else target = Math.min(Math.max(0, target - 1), label.length);
+    }
+
+    const isChordish =
+      lineEl.classList.contains("chord-line") || !!lineEl.querySelector(".chord");
+
+    if (!isChordish) {
+      const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
+      let remaining = target;
+      let node = walker.nextNode();
+      let lastText = null;
+      while (node) {
+        lastText = node;
+        const len = node.textContent.length;
+        if (remaining <= len) {
+          const range = document.createRange();
+          range.setStart(node, remaining);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          return;
+        }
+        remaining -= len;
+        node = walker.nextNode();
+      }
+      const range = document.createRange();
+      if (lastText) {
+        range.setStart(lastText, lastText.textContent.length);
+      } else {
+        range.selectNodeContents(lineEl);
+        range.collapse(true);
+      }
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return;
+    }
+
+    // Chord lines: place caret in text gaps; treat [ch]…[/ch] as atomic units
+    let remaining = target;
+    for (const child of lineEl.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const len = child.textContent.length;
+        if (remaining <= len) {
+          const range = document.createRange();
+          range.setStart(child, remaining);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          return;
+        }
+        remaining -= len;
+        continue;
+      }
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const chordEl = child.classList.contains("chord")
+          ? child
+          : child.querySelector?.(".chord");
+        if (chordEl) {
+          const tagLen = `[ch]${chordEl.textContent || ""}[/ch]`.length;
+          if (remaining <= tagLen) {
+            const range = document.createRange();
+            range.setStartAfter(child.classList.contains("chord-block") ? child : chordEl);
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            return;
+          }
+          remaining -= tagLen;
+        }
+      }
+    }
+
+    const range = document.createRange();
+    range.selectNodeContents(lineEl);
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function setCaretByCharIndex(charIndex) {
+    if (!editBody) return;
+    editBody.focus();
+    const children = Array.from(editBody.children);
+    if (children.length === 0) return;
+
+    let remaining = Math.max(0, charIndex);
+    for (let i = 0; i < children.length; i++) {
+      const lineRaw = rawFromLineEl(children[i]);
+      const lineLen = lineRaw.length;
+      const isLast = i === children.length - 1;
+      if (remaining <= lineLen || isLast) {
+        setCaretInLineEl(children[i], Math.min(remaining, lineLen));
+        return;
+      }
+      remaining -= lineLen + 1;
+    }
+  }
+
+  function spliceRawAtCaret(insertText, caretIndex) {
+    const raw = getEditRawContent();
+    return spliceRawRange(raw, caretIndex, caretIndex, insertText);
+  }
+
+  // Capture caret BEFORE any DOM wipe; never re-measure after selection is gone.
+  function normalizeEditableBodyKeepingCaret(preferredCaretIndex) {
+    const caret =
+      typeof preferredCaretIndex === "number"
+        ? preferredCaretIndex
+        : getCaretCharIndexInRaw();
+    const raw = getEditRawContent();
+    rebuildEditableBody(raw);
+    setCaretByCharIndex(caret);
+  }
+
+  function applyRawEdit(merged, caretAfter) {
+    editSavedRange = null;
+    rebuildEditableBody(merged);
+    setCaretByCharIndex(caretAfter);
+  }
+
+  function insertChordAtSelection(prefilledName) {
+    if (!editBody) return;
+    let chordName =
+      typeof prefilledName === "string" ? prefilledName.trim() : "";
+    if (!chordName) {
+      chordName = (prompt("Chord name (e.g. Am, F#m7):") || "").trim();
+    }
+    if (!chordName) return;
+    const tag = `[ch]${chordName}[/ch]`;
+    const { start, end, raw } = getEditSelectionRawRange();
+    const { merged, caretAfter } = spliceRawRange(raw, start, end, tag);
+    applyRawEdit(merged, caretAfter);
+  }
+
+  function insertSectionAtSelection(prefilledLabel) {
+    if (!editBody) return;
+    let label =
+      typeof prefilledLabel === "string" ? prefilledLabel.trim() : "";
+    if (!label) {
+      label = (prompt("Section name (e.g. Verse 1, Chorus):", "Verse 1") || "").trim();
+    }
+    if (!label) return;
+    label = stripSectionLabelBrackets(label);
+    if (!label) return;
+    const { start, end, raw } = getEditSelectionRawRange();
+    const block = buildSectionInsert(raw, start, end, label);
+    const { merged, caretAfter } = spliceRawRange(raw, start, end, block);
+    applyRawEdit(merged, caretAfter);
   }
 
   function restoreEditSelection(range) {
@@ -559,94 +1016,115 @@ document.addEventListener("DOMContentLoaded", () => {
       document.removeEventListener("mousedown", editContextDismissHandler, true);
       editContextDismissHandler = null;
     }
+    // Drop saved range on dismiss so toolbar Insert uses the live caret
+    editSavedRange = null;
+  }
+
+  function getEditContextRange() {
+    const selection = window.getSelection();
+    // Prefer live selection (menu click restores before invoking actions)
+    if (
+      selection &&
+      selection.rangeCount > 0 &&
+      selection.anchorNode &&
+      editBody &&
+      editBody.contains(selection.anchorNode)
+    ) {
+      try {
+        return selection.getRangeAt(0).cloneRange();
+      } catch {
+        /* fall through */
+      }
+    }
+    if (editSavedRange) {
+      restoreEditSelection(editSavedRange);
+      try {
+        return editSavedRange.cloneRange();
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 
   function makeChordFromSelection() {
     if (!editBody) return;
-    const selection = window.getSelection();
-    const hasRange =
-      editSavedRange ||
-      (selection && selection.rangeCount > 0 && !selection.isCollapsed);
 
-    if (hasRange) {
-      const range = editSavedRange
-        ? editSavedRange.cloneRange()
-        : selection.getRangeAt(0).cloneRange();
-      if (!editBody.contains(range.commonAncestorContainer)) {
-        insertChordAtSelection();
-        return;
-      }
-      let text = range.toString().trim();
-      if (!text) {
-        text = prompt("Chord name (e.g. Am, F#m7):");
-        if (!text || !text.trim()) return;
-        text = text.trim();
-      }
-      const span = document.createElement("span");
-      span.className = "chord";
-      span.textContent = text;
-      range.deleteContents();
-      range.insertNode(span);
-      range.setStartAfter(span);
-      range.collapse(true);
-      restoreEditSelection(range);
-      return;
+    const { start, end, raw, selected } = getEditSelectionRawRange();
+    let name = selected.trim();
+    if (!name) {
+      name = (prompt("Chord name (e.g. Am, F#m7):") || "").trim();
     }
-    insertChordAtSelection();
+    if (!name) return;
+
+    const tag = `[ch]${name}[/ch]`;
+    const { merged, caretAfter } = spliceRawRange(raw, start, end, tag);
+    applyRawEdit(merged, caretAfter);
   }
 
   function makeSectionFromSelection() {
     if (!editBody) return;
-    const selection = window.getSelection();
-    let line = null;
-    let defaultLabel = "Verse 1";
 
-    if (editSavedRange && editBody.contains(editSavedRange.commonAncestorContainer)) {
-      line = getTopLevelEditLine(editSavedRange.commonAncestorContainer);
-      const selected = editSavedRange.toString().trim();
-      if (selected) defaultLabel = selected;
-      else if (line) defaultLabel = line.textContent.trim() || defaultLabel;
-    } else if (selection && selection.rangeCount > 0) {
-      line = getTopLevelEditLine(selection.anchorNode);
-      const selected = selection.toString().trim();
-      if (selected) defaultLabel = selected;
-      else if (line) defaultLabel = line.textContent.trim() || defaultLabel;
+    const { start, end, raw, selected } = getEditSelectionRawRange();
+    let label = stripSectionLabelBrackets(selected);
+    if (!label) {
+      const lineStart = raw.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      const lineEndIdx = raw.indexOf("\n", end);
+      const lineEnd = lineEndIdx === -1 ? raw.length : lineEndIdx;
+      const lineText = stripSectionLabelBrackets(raw.slice(lineStart, lineEnd));
+      label = (
+        prompt("Section name (e.g. Verse 1, Chorus):", lineText || "Verse 1") ||
+        ""
+      ).trim();
+      label = stripSectionLabelBrackets(label);
     }
+    if (!label) return;
 
-    if (!line) {
-      insertSectionAtSelection();
-      return;
-    }
-
-    const label = prompt("Section name (e.g. Verse 1, Chorus):", defaultLabel);
-    if (!label || !label.trim()) return;
-    line.className = "section-title";
-    line.textContent = label.trim();
+    const block = buildSectionInsert(raw, start, end, label);
+    const { merged, caretAfter } = spliceRawRange(raw, start, end, block);
+    applyRawEdit(merged, caretAfter);
   }
 
   function makePlainTextFromSelection() {
     if (!editBody) return;
-    const selection = window.getSelection();
-    let node = null;
 
-    if (editSavedRange) {
-      node = editSavedRange.commonAncestorContainer;
-    } else if (selection && selection.rangeCount > 0) {
-      node = selection.anchorNode;
+    const { start, end, raw } = getEditSelectionRawRange();
+    const caret = start;
+
+    const chordRe = /\[ch\](.*?)\[\/ch\]/g;
+    let match;
+    while ((match = chordRe.exec(raw)) !== null) {
+      const tagStart = match.index;
+      const tagEnd = tagStart + match[0].length;
+      const overlaps =
+        (caret >= tagStart && caret <= tagEnd) ||
+        (start < tagEnd && end > tagStart);
+      if (overlaps) {
+        const { merged, caretAfter } = spliceRawRange(
+          raw,
+          tagStart,
+          tagEnd,
+          match[1]
+        );
+        applyRawEdit(merged, caretAfter);
+        return;
+      }
     }
-    if (!node) return;
 
-    const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-    const chord = el?.closest?.(".chord");
-    if (chord && editBody.contains(chord)) {
-      const text = document.createTextNode(chord.textContent || "");
-      chord.replaceWith(text);
-      return;
-    }
-
-    const line = getTopLevelEditLine(node);
-    if (line && line.classList.contains("section-title")) {
-      line.className = "lyric-line";
+    const lineStart = raw.lastIndexOf("\n", Math.max(0, caret - 1)) + 1;
+    const lineEndIdx = raw.indexOf("\n", caret);
+    const lineEnd = lineEndIdx === -1 ? raw.length : lineEndIdx;
+    const lineRaw = raw.slice(lineStart, lineEnd);
+    const sectionMatch = lineRaw.match(/^\[([^\]]+)\]$/);
+    if (sectionMatch) {
+      const label = sectionMatch[1].trim();
+      const { merged, caretAfter } = spliceRawRange(
+        raw,
+        lineStart,
+        lineEnd,
+        label
+      );
+      applyRawEdit(merged, caretAfter);
     }
   }
 
@@ -665,8 +1143,9 @@ document.addEventListener("DOMContentLoaded", () => {
       button.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        const saved = editSavedRange;
         hideEditContextMenu();
-        restoreEditSelection(editSavedRange);
+        restoreEditSelection(saved);
         onClick();
       });
       menu.appendChild(button);
@@ -734,18 +1213,139 @@ document.addEventListener("DOMContentLoaded", () => {
   function handleEditPaste(event) {
     if (!isEditMode || !editBody) return;
     event.preventDefault();
-    const plain = (event.clipboardData || window.clipboardData)?.getData("text/plain") || "";
-    if (!plain.trim()) return;
+    const plain =
+      (event.clipboardData || window.clipboardData)?.getData("text/plain") || "";
+    if (!plain) return;
 
-    let tagged = plain;
+    let tagged = plain.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
     if (typeof window.processChords === "function") {
-      tagged = window.processChords(plain, true);
+      tagged = window.processChords(tagged, true);
     }
 
-    const existing = getEditRawContent().replace(/\n+$/, "");
-    const merged = existing ? `${existing}\n${tagged}` : tagged;
+    // Snapshot live DOM (including unsaved typing) then splice at caret
+    normalizeEditDomStructure();
+    const caret = getCaretCharIndexInRaw();
+    const raw = getEditRawContent();
+    const index = Math.max(0, Math.min(Number(caret) || 0, raw.length));
+    const before = raw.slice(0, index);
+    const after = raw.slice(index);
+
+    let insert = tagged;
+    if (insert.includes("\n")) {
+      const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+      const trail = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
+      insert = `${lead}${insert.replace(/^\n+/, "").replace(/\n+$/, "")}${trail}`;
+    }
+
+    let merged = before + insert + after;
+    merged = merged.replace(/\n+$/, "");
+    const caretAfter = Math.min(before.length + insert.length, merged.length);
     rebuildEditableBody(merged);
-    editBody.focus();
+    requestAnimationFrame(() => {
+      setCaretByCharIndex(caretAfter);
+    });
+  }
+
+  function ensureLineHasCaretTarget(lineEl) {
+    if (!lineEl) return;
+    const hasText = (lineEl.textContent || "").replace(/\u00a0/g, "").trim();
+    const hasChord = !!lineEl.querySelector(".chord");
+    if (!hasText && !hasChord && !lineEl.querySelector("br")) {
+      lineEl.innerHTML = "<br>";
+    }
+  }
+
+  function splitEditLineAtCaret() {
+    if (!editBody) return;
+    normalizeEditDomStructure();
+
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return;
+
+    let lineEl = getTopLevelEditLine(selection.anchorNode);
+    if (!lineEl) {
+      // Caret on body or orphan — put a lyric line at the end and use it
+      lineEl = document.createElement("div");
+      lineEl.className = "lyric-line";
+      lineEl.innerHTML = "<br>";
+      editBody.appendChild(lineEl);
+      const r = document.createRange();
+      r.selectNodeContents(lineEl);
+      r.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(r);
+    }
+
+    // Collapse selection so we split at a single point
+    if (!selection.isCollapsed) {
+      selection.collapseToStart();
+    }
+
+    const anchor = selection.anchorNode;
+    const anchorOffset = selection.anchorOffset;
+
+    // Range from caret → end of this line; move that into a new line after
+    const tailRange = document.createRange();
+    try {
+      if (anchor === lineEl) {
+        // Offset counts child nodes of the line
+        const children = Array.from(lineEl.childNodes);
+        if (anchorOffset < children.length) {
+          tailRange.setStart(lineEl, anchorOffset);
+        } else {
+          tailRange.setStart(lineEl, lineEl.childNodes.length);
+        }
+      } else if (lineEl.contains(anchor)) {
+        tailRange.setStart(anchor, anchorOffset);
+      } else {
+        tailRange.selectNodeContents(lineEl);
+        tailRange.collapse(false);
+      }
+      tailRange.setEnd(lineEl, lineEl.childNodes.length);
+    } catch {
+      tailRange.selectNodeContents(lineEl);
+      tailRange.collapse(false);
+    }
+
+    const fragment = tailRange.extractContents();
+    const newLine = document.createElement("div");
+
+    const tailHasChord =
+      !!fragment.querySelector?.(".chord") ||
+      /\[ch\]/.test(fragment.textContent || "");
+    if (lineEl.classList.contains("chord-line") && tailHasChord) {
+      newLine.className = "chord-line";
+    } else if (lineEl.classList.contains("section-title")) {
+      // Keep section on the first line; remainder becomes lyrics
+      newLine.className = "lyric-line";
+    } else {
+      newLine.className = lineEl.classList.contains("spacer")
+        ? "lyric-line"
+        : lineEl.className || "lyric-line";
+    }
+
+    newLine.appendChild(fragment);
+    ensureLineHasCaretTarget(lineEl);
+    ensureLineHasCaretTarget(newLine);
+
+    // If the first line was a spacer/empty chord shell, make it a lyric line
+    if (
+      lineEl.classList.contains("chord-line") &&
+      !lineEl.querySelector(".chord") &&
+      !(lineEl.textContent || "").trim()
+    ) {
+      lineEl.className = "lyric-line";
+      ensureLineHasCaretTarget(lineEl);
+    }
+
+    lineEl.after(newLine);
+
+    const caretRange = document.createRange();
+    caretRange.selectNodeContents(newLine);
+    caretRange.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(caretRange);
+    newLine.scrollIntoView({ block: "nearest" });
   }
 
   function handleEditBodyKeydown(event) {
@@ -762,42 +1362,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (event.key === "Enter" && event.ctrlKey) {
       event.preventDefault();
+      event.stopPropagation();
       hideEditContextMenu();
       saveEditedSong();
       return;
     }
 
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter") {
       hideEditContextMenu();
       event.preventDefault();
-      const lyric = document.createElement("div");
-      lyric.className = "lyric-line";
-      lyric.innerHTML = "<br>";
-
-      const selection = window.getSelection();
-      let insertAfter = null;
-      if (selection && selection.rangeCount > 0) {
-        let node = selection.anchorNode;
-        while (node && node !== editBody && node.parentElement !== editBody) {
-          node = node.parentElement;
-        }
-        if (node && node.parentElement === editBody) {
-          insertAfter = node;
-        }
-      }
-      if (insertAfter && insertAfter.nextSibling) {
-        editBody.insertBefore(lyric, insertAfter.nextSibling);
-      } else if (insertAfter) {
-        editBody.appendChild(lyric);
-      } else {
-        editBody.appendChild(lyric);
-      }
-
-      const range = document.createRange();
-      range.selectNodeContents(lyric);
-      range.collapse(true);
-      selection.removeAllRanges();
-      selection.addRange(range);
+      event.stopPropagation();
+      // Split the DOM line in place — do NOT extract/rebuild (that drops live typing)
+      splitEditLineAtCaret();
     }
   }
 
@@ -923,7 +1499,8 @@ document.addEventListener("DOMContentLoaded", () => {
     editContextMenuHandler = handleEditContextMenu;
     editContextScrollHandler = () => hideEditContextMenu();
     editBody.addEventListener("paste", editPasteHandler);
-    editBody.addEventListener("keydown", editKeydownHandler);
+    // Capture so Enter is handled before browser inserts a rogue <div>
+    editBody.addEventListener("keydown", editKeydownHandler, true);
     editBody.addEventListener("contextmenu", editContextMenuHandler);
     const editViewport = songContent?.querySelector(".song-scroll-viewport");
     if (editViewport) {
@@ -942,63 +1519,108 @@ document.addEventListener("DOMContentLoaded", () => {
     editBody.focus();
   }
 
-  function saveEditedSong() {
-    if (!isEditMode || !editBody) return;
+  function findStoredSongEntry(savedSongs) {
+    const entries = Object.entries(savedSongs || {});
+    const syncId =
+      window.currentDisplayedSongId ||
+      window.currentDisplayedSong?.syncId ||
+      null;
+    const storageId = window.currentDisplayedSong?.__songId || null;
 
-    try {
-      const songTitle = document.querySelector(".song-header h2")?.textContent;
-      const songArtist = document
-        .querySelector(".song-header h3")
-        ?.textContent?.replace(/by\s+/i, "")
-        .trim();
-
-      if (!songTitle || !songArtist) {
-        throw new Error("Could not find song title or artist");
-      }
-
-      const editedContent = getEditRawContent();
-
-      const savedSongs = getStoredSongs();
-      const entries = Object.entries(savedSongs);
-      const match = entries.find(
-        ([id, song]) => song.title === songTitle && song.artist === songArtist
+    if (syncId) {
+      const bySync = entries.find(
+        ([id, song]) => song.syncId === syncId || id === syncId
       );
+      if (bySync) return bySync;
+    }
+    if (storageId && savedSongs[storageId]) {
+      return [storageId, savedSongs[storageId]];
+    }
 
-      if (match) {
-        const [id, song] = match;
-        song.content = editedContent;
-        savedSongs[id] = song;
-        saveStoredSongs(savedSongs);
+    const songTitle = document.querySelector(".song-header h2")?.textContent;
+    const songArtist = document
+      .querySelector(".song-header h3")
+      ?.textContent?.replace(/by\s+/i, "")
+      .trim();
+    if (songTitle && songArtist) {
+      return (
+        entries.find(
+          ([, song]) => song.title === songTitle && song.artist === songArtist
+        ) || null
+      );
+    }
+    return null;
+  }
 
-        if (typeof window.updateLocalSongsCache === "function") {
-          window.updateLocalSongsCache(savedSongs);
-        }
-        if (window.currentDisplayedSong) {
-          window.currentDisplayedSong.content = editedContent;
-        }
+  function refreshSongBodyAfterEdit(content) {
+    const body = document.querySelector("#song-content .song-body");
+    if (
+      body &&
+      window.songRender &&
+      typeof window.songRender.renderSongBodyOnly === "function"
+    ) {
+      window.songRender.renderSongBodyOnly(content, body, {
+        forceNameOnly: false,
+        editableSpacers: false,
+      });
+    }
 
-        displayEditedSong({
-          title: songTitle,
-          artist: songArtist,
-          content: editedContent,
-        });
-      } else {
-        console.error("Could not find song in local storage");
-      }
-    } catch (error) {
-      console.error("Error saving edited song:", error);
-    } finally {
-      exitEditMode();
+    document
+      .querySelectorAll(".song-end-lead-in, .song-end-marker")
+      .forEach((el) => {
+        el.style.display = "";
+      });
+
+    if (typeof window.applyTeleprompterZoom === "function") {
+      window.applyTeleprompterZoom();
+    }
+    if (typeof window.updateScrollDurationEstimate === "function") {
+      window.updateScrollDurationEstimate();
     }
   }
 
-  function displayEditedSong(songData) {
-    const editNotice = document.querySelector(".edit-mode-notice");
-    if (editNotice) {
-      editNotice.remove();
+  async function saveEditedSong() {
+    if (!isEditMode || !editBody) return;
+
+    const editedContent = getEditRawContent();
+    const savedSongs = getStoredSongs();
+    const match = findStoredSongEntry(savedSongs);
+
+    if (!match) {
+      alert("Could not find this song in the library. Changes were not saved.");
+      return;
     }
-    if (typeof window.processSongFromBookmarklet === "function") {
-      window.processSongFromBookmarklet(songData);
+
+    try {
+      const [id, song] = match;
+      song.content = editedContent;
+      savedSongs[id] = song;
+
+      if (window.songStorage && typeof window.songStorage.saveSongs === "function") {
+        await window.songStorage.saveSongs(savedSongs);
+      } else {
+        saveStoredSongs(savedSongs);
+      }
+
+      if (typeof window.updateLocalSongsCache === "function") {
+        window.updateLocalSongsCache(savedSongs);
+      }
+      if (window.currentDisplayedSong) {
+        window.currentDisplayedSong.content = editedContent;
+        if (!window.currentDisplayedSong.__songId) {
+          window.currentDisplayedSong.__songId = id;
+        }
+        if (song.syncId) {
+          window.currentDisplayedSong.syncId = song.syncId;
+          window.currentDisplayedSongId = song.syncId;
+        }
+      }
+
+      exitEditMode();
+      refreshSongBodyAfterEdit(editedContent);
+    } catch (error) {
+      console.error("Error saving edited song:", error);
+      alert("Save failed. Stay in edit mode and try again.");
     }
   }
 
@@ -1008,6 +1630,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     hideEditContextMenu();
     editSavedRange = null;
+    if (typeof window.updateMenuSongActions === "function") {
+      window.updateMenuSongActions();
+    }
 
     const editNotice = document.querySelector(".edit-mode-notice");
     if (editNotice) {
@@ -1020,7 +1645,7 @@ document.addEventListener("DOMContentLoaded", () => {
         editBody.removeEventListener("paste", editPasteHandler);
       }
       if (editKeydownHandler) {
-        editBody.removeEventListener("keydown", editKeydownHandler);
+        editBody.removeEventListener("keydown", editKeydownHandler, true);
       }
       if (editContextMenuHandler) {
         editBody.removeEventListener("contextmenu", editContextMenuHandler);
@@ -1196,7 +1821,10 @@ document.addEventListener("DOMContentLoaded", () => {
               </li>
               <li>Manually enter song title, artist, and lyrics with chords</li>
             </ul>
-            <p>Use keyboard shortcuts (<kbd>K</kbd>) for quick navigation</p>
+            <p>
+              Use the menu (☰) for all main actions, or keyboard shortcuts
+              (<kbd>K</kbd>)
+            </p>
             <div class="welcome-stats" id="welcome-stats" hidden>
               <dl class="welcome-stats-list"></dl>
             </div>
@@ -1546,7 +2174,7 @@ document.addEventListener("DOMContentLoaded", () => {
       case "a":
         e.preventDefault();
         if (typeof window.openToolsMenu === "function") {
-          window.openToolsMenu();
+          window.openToolsMenu({ section: "add" });
         } else {
           const toolsMenuBtn = document.getElementById("tools-menu-button");
           if (toolsMenuBtn) toolsMenuBtn.click();
@@ -1585,7 +2213,7 @@ document.addEventListener("DOMContentLoaded", () => {
       case "i":
         e.preventDefault();
         if (typeof window.openToolsMenu === "function") {
-          window.openToolsMenu({ scrollToImport: true });
+          window.openToolsMenu({ section: "library" });
         } else {
           const toolsMenuBtn = document.getElementById("tools-menu-button");
           if (toolsMenuBtn) toolsMenuBtn.click();

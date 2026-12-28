@@ -381,35 +381,47 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Mobile other controls
   function setupMobileOtherControls() {
-    // Edit mode toggle only - fullscreen and shortcuts removed from mobile
-    if (mobileEditMode) {
-      mobileEditMode.addEventListener("click", () => {
+    const mobileMenuHome = document.getElementById("mobile-menu-home");
+    if (mobileMenuHome) {
+      mobileMenuHome.addEventListener("click", () => {
         hideMobileMenu();
-
-        // Create and dispatch E key event
-        const eKeyEvent = new KeyboardEvent("keydown", {
-          key: "e",
-          code: "KeyE",
-          keyCode: 69,
-          which: 69,
-          bubbles: true,
-        });
-
-        document.dispatchEvent(eKeyEvent);
+        if (typeof window.goToInitialScreen === "function") {
+          window.goToInitialScreen();
+        }
       });
     }
 
-    // Saved songs button
+    if (mobileEditMode) {
+      mobileEditMode.addEventListener("click", () => {
+        if (mobileEditMode.disabled) return;
+        hideMobileMenu();
+        if (typeof window.enableEditMode === "function") {
+          window.enableEditMode();
+        } else {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "e",
+              code: "KeyE",
+              keyCode: 69,
+              which: 69,
+              bubbles: true,
+            })
+          );
+        }
+      });
+    }
+
     if (mobileSavedSongs) {
       mobileSavedSongs.addEventListener("click", () => {
         hideMobileMenu();
-
-        // Show saved songs in a mobile-friendly way
-        showMobileSavedSongsList();
+        if (typeof window.showFullscreenSavedSongs === "function") {
+          window.showFullscreenSavedSongs();
+        } else {
+          showMobileSavedSongsList();
+        }
       });
     }
 
-    // Export songs
     if (mobileExport) {
       mobileExport.addEventListener("click", () => {
         hideMobileMenu();
@@ -422,13 +434,70 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     }
 
-    // Import songs
     if (mobileImport && importFileInput) {
       mobileImport.addEventListener("click", () => {
         hideMobileMenu();
         importFileInput.click();
       });
     }
+
+    const mobileChordToggle = document.getElementById(
+      "mobile-show-chord-diagrams"
+    );
+    const desktopChordToggle = document.getElementById("show-chord-diagrams");
+    if (mobileChordToggle && desktopChordToggle) {
+      mobileChordToggle.checked = desktopChordToggle.checked;
+      mobileChordToggle.addEventListener("change", () => {
+        desktopChordToggle.checked = mobileChordToggle.checked;
+        desktopChordToggle.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      desktopChordToggle.addEventListener("change", () => {
+        mobileChordToggle.checked = desktopChordToggle.checked;
+      });
+    }
+
+    const mobileShortcuts = document.getElementById("mobile-menu-shortcuts");
+    const mobileShortcutsPanel = document.getElementById(
+      "mobile-shortcuts-panel"
+    );
+    if (mobileShortcuts && mobileShortcutsPanel) {
+      mobileShortcuts.addEventListener("click", () => {
+        mobileShortcutsPanel.classList.toggle("hidden");
+      });
+    }
+
+    const mobileRelease = document.getElementById("mobile-release-control");
+    const desktopRelease = document.getElementById("release-control-button");
+    if (mobileRelease && desktopRelease) {
+      const syncReleaseDisabled = () => {
+        mobileRelease.disabled = desktopRelease.disabled;
+      };
+      syncReleaseDisabled();
+      const releaseObserver = new MutationObserver(syncReleaseDisabled);
+      releaseObserver.observe(desktopRelease, {
+        attributes: true,
+        attributeFilter: ["disabled"],
+      });
+      mobileRelease.addEventListener("click", () => {
+        if (mobileRelease.disabled) return;
+        hideMobileMenu();
+        desktopRelease.click();
+      });
+    }
+
+    if (typeof window.updateMenuSongActions === "function") {
+      window.updateMenuSongActions();
+    }
+    window.addEventListener("songLoaded", () => {
+      if (typeof window.updateMenuSongActions === "function") {
+        window.updateMenuSongActions();
+      }
+    });
+    document.addEventListener("welcomeShown", () => {
+      if (typeof window.updateMenuSongActions === "function") {
+        window.updateMenuSongActions();
+      }
+    });
   }
 
   // Create a mobile-friendly saved songs list using CSS classes instead of inline styles
