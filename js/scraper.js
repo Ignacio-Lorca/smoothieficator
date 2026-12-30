@@ -44,25 +44,67 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   async function migrateSongSyncIdsIfNeeded() {
     const { changed } = ensureSongSyncIds(localSongs);
-    if (changed) {
+    const remoteOk =
+      window.songStorage &&
+      typeof window.songStorage.didRemoteLoadSucceed === "function" &&
+      window.songStorage.didRemoteLoadSucceed();
+    if (changed && remoteOk) {
       await persistSongs();
     }
   }
 
   async function persistSongs() {
     if (window.songStorage && typeof window.songStorage.saveSongs === "function") {
-      await window.songStorage.saveSongs(getSongsSnapshot());
-    } else {
-      localStorage.setItem("savedSongs", JSON.stringify(localSongs));
+      return window.songStorage.saveSongs(getSongsSnapshot());
     }
+    if (window.songStorage && typeof window.songStorage.writeLocalCache === "function") {
+      window.songStorage.writeLocalCache(getSongsSnapshot());
+      return true;
+    }
+    return false;
+  }
+
+  async function persistSong(id, song) {
+    if (!id || !song) return false;
+    localSongs[id] = song;
+    if (window.songStorage && typeof window.songStorage.saveSong === "function") {
+      return window.songStorage.saveSong(id, song);
+    }
+    return persistSongs();
+  }
+
+  async function persistDelete(id) {
+    if (!id) return false;
+    delete localSongs[id];
+    if (window.songStorage && typeof window.songStorage.deleteSong === "function") {
+      return window.songStorage.deleteSong(id);
+    }
+    return persistSongs();
+  }
+
+  function publishNowPlaying(song) {
+    if (
+      !window.songStorage ||
+      typeof window.songStorage.publishNowPlaying !== "function"
+    ) {
+      return;
+    }
+    const songId =
+      (song && (song.syncId || song.__songId)) ||
+      window.currentDisplayedSongId ||
+      "";
+    window.songStorage.publishNowPlaying(songId).catch(() => {});
   }
 
   async function refreshSongsFromStorage() {
     let songs = {};
     if (window.songStorage && typeof window.songStorage.loadSongs === "function") {
       songs = await window.songStorage.loadSongs();
-    } else {
-      songs = JSON.parse(localStorage.getItem("savedSongs") || "{}");
+    } else if (
+      window.songStorage &&
+      typeof window.songStorage.readLocalCache === "function"
+    ) {
+      songs = window.songStorage.readLocalCache();
     }
 
     Object.keys(localSongs).forEach((key) => delete localSongs[key]);
@@ -80,7 +122,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Update the in-memory cache to match localStorage
     Object.keys(localSongs).forEach((key) => delete localSongs[key]);
     Object.assign(localSongs, updatedSongs);
-    console.log("Local songs cache updated after editing");
   };
 
   await refreshSongsFromStorage();
@@ -100,6 +141,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const unique = [];
     const seen = new Set();
     Object.entries(songsMap || {}).forEach(([id, song]) => {
+      if (!song || typeof song !== "object") return;
       const key = `${song.title}-${song.artist}`;
       if (seen.has(key)) return;
       seen.add(key);
@@ -242,6 +284,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       );
       if (bySync) return bySync;
     }
+    if (song.__songId && localSongs[song.__songId]) {
+      return [song.__songId, localSongs[song.__songId]];
+    }
     if (song.title && song.artist) {
       return (
         Object.entries(localSongs).find(
@@ -253,19 +298,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     return null;
   }
 
-  function canCreditPlayCount() {
-    if (
-      !window.transportSync ||
-      typeof window.transportSync.getIsConductor !== "function"
-    ) {
-      return true;
-    }
-    return !!window.transportSync.getIsConductor();
-  }
-
   async function creditPlay() {
     if (playPassCredited || !playPassArmed) return;
-    if (!canCreditPlayCount()) return;
 
     const song = activePlaySong || window.currentDisplayedSong;
     const match = findStoredSongEntry(song);
@@ -278,7 +312,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     playPassCredited = true;
 
     try {
-      await persistSongs();
+      const ok = await persistSong(id, savedSong);
+      if (!ok) {
+        console.error("Failed to persist play count");
+      }
     } catch (error) {
       console.error("Failed to persist play count:", error);
     }
@@ -325,41 +362,19 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
 
   function formatMetaDate(value) {
-    if (!value) return "";
-    const parsed = new Date(value);
+    if (value === undefined || value === null || value === "") return "";
+    let parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime()) && /^\d+$/.test(String(value))) {
+      parsed = new Date(Number(value));
+    }
     if (Number.isNaN(parsed.getTime())) return "";
-    return parsed.toLocaleDateString();
+    const year = parsed.getFullYear();
+    const month = String(parsed.getMonth() + 1).padStart(2, "0");
+    const day = String(parsed.getDate()).padStart(2, "0");
+    return `${year}/${month}/${day}`;
   }
 
-  function appendPlayMeta(songInfo, song, storageId) {
-    const lines = [];
-    const addedSource = song.dateAdded || storageId || "";
-    const addedLabel = formatMetaDate(addedSource);
-    if (addedLabel) {
-      lines.push(`Added: ${addedLabel}`);
-    }
-
-    const playCount = song.playCount || 0;
-    if (playCount > 0) {
-      let playText = `Played ${playCount} time${playCount !== 1 ? "s" : ""}`;
-      const lastLabel = formatMetaDate(song.lastPlayedAt);
-      if (lastLabel) {
-        playText += ` · Last: ${lastLabel}`;
-      }
-      lines.push(playText);
-    }
-
-    if (lines.length === 0) return;
-
-    const metaDiv = document.createElement("div");
-    metaDiv.classList.add("fullscreen-songs-playcount");
-    metaDiv.textContent = lines.join("\n");
-    // Preserve line breaks when both Added and Played are present
-    metaDiv.style.whiteSpace = "pre-line";
-    songInfo.appendChild(metaDiv);
-  }
-
-  function displaySong(song) {
+  async function displaySong(song) {
     onSongDisplayedForPlayCount(song);
 
     if (window.songRender && typeof window.songRender.renderSongToContainer === "function") {
@@ -393,12 +408,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     // Check if song already exists before saving
     // Don't save if this is triggered by keyboard navigation
     const isKeyboardNavigation = window.navigationInProgress === true;
+    let persistAfterDisplay = null;
 
     if (!isKeyboardNavigation && !songExistsInStorage(song)) {
-      console.log("Saving song to storage (not a navigation event)");
-      // Save to local storage with the current timestamp as key
       const timestamp = new Date().toISOString();
-      // Initialize playCount and dateAdded for new songs
       if (!song.playCount) {
         song.playCount = 0;
       }
@@ -409,22 +422,18 @@ document.addEventListener("DOMContentLoaded", async () => {
         song.syncId = generateSyncId();
       }
       localSongs[timestamp] = song;
-      persistSongs();
-
-      // Refresh the saved songs list if it's currently open
+      persistAfterDisplay = persistSong(timestamp, song);
       updateSavedSongsDropdown();
-    } else if (isKeyboardNavigation) {
-      console.log("Skipping save due to navigation event");
     } else if (songExistsInStorage(song)) {
-      console.log("Skipping save because song already exists");
-
-      // Update the stored song's scroll speed if it changed
       const currentScrollSpeed = document.getElementById("scroll-speed")?.value;
       if (
         currentScrollSpeed &&
         song.scrollSpeed !== parseInt(currentScrollSpeed)
       ) {
-        updateSongScrollSpeed(song, parseInt(currentScrollSpeed));
+        persistAfterDisplay = updateSongScrollSpeed(
+          song,
+          parseInt(currentScrollSpeed)
+        );
       }
     }
 
@@ -444,6 +453,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       window.currentDisplayedSongId = match ? match[1].syncId || match[0] : null;
     }
 
+    publishNowPlaying(song);
+
     // Dispatch event that song has loaded
     window.dispatchEvent(new CustomEvent("songLoaded"));
 
@@ -452,32 +463,28 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (miniControls) {
       miniControls.classList.add("visible");
     }
+
+    if (persistAfterDisplay) {
+      const saved = await persistAfterDisplay;
+      if (saved === false) {
+        console.error("Failed to persist song");
+      }
+    }
   }
 
   // Helper function to check if song already exists in storage
   function songExistsInStorage(newSong) {
-    return Object.values(localSongs).some(
-      (savedSong) =>
-        savedSong.title === newSong.title && savedSong.artist === newSong.artist
-    );
+    return !!findStoredSongEntry(newSong);
   }
 
-  // Helper function to update a song's scroll speed in storage
-  function updateSongScrollSpeed(song, newSpeed) {
-    // Find the song in local storage and update its scroll speed
-    const entries = Object.entries(localSongs);
-    const match = entries.find(
-      ([id, savedSong]) =>
-        savedSong.title === song.title && savedSong.artist === song.artist
-    );
-
+  async function updateSongScrollSpeed(song, newSpeed) {
+    const match = findStoredSongEntry(song);
     if (match) {
       const [id, savedSong] = match;
       savedSong.scrollSpeed = newSpeed;
       localSongs[id] = savedSong;
-      persistSongs();
+      await persistSong(id, savedSong);
 
-      // Update the current displayed song reference
       if (window.currentDisplayedSong) {
         window.currentDisplayedSong.scrollSpeed = newSpeed;
       }
@@ -497,40 +504,223 @@ document.addEventListener("DOMContentLoaded", async () => {
     return true;
   };
 
-  window.getCurrentSongTransportId = function () {
-    if (window.currentDisplayedSong && window.currentDisplayedSong.syncId) {
-      return window.currentDisplayedSong.syncId;
+  let renameDialogEl = null;
+
+  function isRenameDialogOpen() {
+    return !!(renameDialogEl && renameDialogEl.isConnected);
+  }
+
+  function handleRenameDialogKeydown(e) {
+    if (!isRenameDialogOpen()) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      closeRenameDialog();
     }
-    return window.currentDisplayedSongId || "";
-  };
+  }
 
-  window.openSongByTransportId = function (transportSongId) {
-    if (!transportSongId) return false;
+  function closeRenameDialog() {
+    if (!renameDialogEl) return;
+    document.removeEventListener("keydown", handleRenameDialogKeydown, true);
+    renameDialogEl.remove();
+    renameDialogEl = null;
+  }
 
-    const entries = Object.entries(localSongs);
-    let match = entries.find(([, song]) => song.syncId === transportSongId);
+  function isCurrentDisplayedSong(id, song) {
+    const displayed = window.currentDisplayedSong;
+    const displayedId = window.currentDisplayedSongId;
+    const syncId = song && song.syncId;
+    if (displayedId && (displayedId === id || (syncId && displayedId === syncId))) {
+      return true;
+    }
+    if (!displayed) return false;
+    if (displayed.__songId && displayed.__songId === id) return true;
+    if (syncId && displayed.syncId && displayed.syncId === syncId) return true;
+    return false;
+  }
 
-    if (!match) {
-      match = entries.find(([id]) => id === transportSongId);
+  function updateDisplayedSongMeta(id, song) {
+    if (!isCurrentDisplayedSong(id, song)) return;
+    if (window.currentDisplayedSong) {
+      window.currentDisplayedSong.title = song.title;
+      window.currentDisplayedSong.artist = song.artist;
+      window.currentDisplayedSong.__songId = id;
+      if (song.syncId) {
+        window.currentDisplayedSong.syncId = song.syncId;
+        window.currentDisplayedSongId = song.syncId;
+      }
+    }
+    const titleEl = songContent.querySelector(".song-header h2");
+    const artistEl = songContent.querySelector(".song-header h3");
+    if (titleEl) titleEl.textContent = song.title || "";
+    if (artistEl) artistEl.textContent = `by ${song.artist || ""}`;
+  }
+
+  function openRenameDialog(id, song, onSaved) {
+    if (!id) return;
+    const sourceSong = localSongs[id] || song;
+    if (!sourceSong) return;
+
+    closeRenameDialog();
+
+    const overlay = document.createElement("div");
+    overlay.className = "rename-dialog-overlay";
+
+    const dialog = document.createElement("form");
+    dialog.className = "rename-dialog";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-labelledby", "rename-dialog-heading");
+    dialog.setAttribute("novalidate", "");
+
+    const heading = document.createElement("h2");
+    heading.id = "rename-dialog-heading";
+    heading.textContent = "Rename song";
+
+    const titleLabel = document.createElement("label");
+    titleLabel.htmlFor = "rename-dialog-title-input";
+    titleLabel.textContent = "Title";
+
+    const titleInput = document.createElement("input");
+    titleInput.id = "rename-dialog-title-input";
+    titleInput.type = "text";
+    titleInput.value = sourceSong.title || "";
+    titleInput.autocomplete = "off";
+
+    const artistLabel = document.createElement("label");
+    artistLabel.htmlFor = "rename-dialog-artist-input";
+    artistLabel.textContent = "Artist";
+
+    const artistInput = document.createElement("input");
+    artistInput.id = "rename-dialog-artist-input";
+    artistInput.type = "text";
+    artistInput.value = sourceSong.artist || "";
+    artistInput.autocomplete = "off";
+
+    const errorEl = document.createElement("p");
+    errorEl.className = "rename-dialog-error";
+    errorEl.setAttribute("role", "alert");
+    errorEl.hidden = true;
+
+    const actions = document.createElement("div");
+    actions.className = "rename-dialog-actions";
+
+    const cancelButton = document.createElement("button");
+    cancelButton.type = "button";
+    cancelButton.className = "rename-dialog-cancel";
+    cancelButton.textContent = "Cancel";
+
+    const saveButton = document.createElement("button");
+    saveButton.type = "submit";
+    saveButton.className = "rename-dialog-save";
+    saveButton.textContent = "Save";
+
+    actions.appendChild(cancelButton);
+    actions.appendChild(saveButton);
+
+    dialog.appendChild(heading);
+    dialog.appendChild(titleLabel);
+    dialog.appendChild(titleInput);
+    dialog.appendChild(artistLabel);
+    dialog.appendChild(artistInput);
+    dialog.appendChild(errorEl);
+    dialog.appendChild(actions);
+    overlay.appendChild(dialog);
+
+    function showRenameError(message) {
+      errorEl.textContent = message;
+      errorEl.hidden = false;
     }
 
-    if (!match && transportSongId.includes("::")) {
-      const [title, artist] = transportSongId.split("::");
-      match = entries.find(
-        ([_, song]) => song.title === (title || "").trim() && song.artist === (artist || "").trim()
+    function hideRenameError() {
+      errorEl.textContent = "";
+      errorEl.hidden = true;
+    }
+
+    let savingRename = false;
+
+    async function saveRename() {
+      if (savingRename) return;
+      const newTitle = titleInput.value.trim();
+      const newArtist = artistInput.value.trim();
+      hideRenameError();
+
+      if (!newTitle || !newArtist) {
+        showRenameError("Title and artist cannot be empty.");
+        (!newTitle ? titleInput : artistInput).focus();
+        return;
+      }
+
+      const duplicate = Object.entries(localSongs).some(
+        ([songId, savedSong]) =>
+          songId !== id &&
+          savedSong.title === newTitle &&
+          savedSong.artist === newArtist
       );
-      if (match) {
-        console.warn(
-          "Resolved song by legacy title::artist transport ID; update clients to use syncId."
-        );
+      if (duplicate) {
+        showRenameError("A song with this title and artist already exists.");
+        titleInput.focus();
+        return;
+      }
+
+      const previousSong = { ...(localSongs[id] || sourceSong) };
+      const updatedSong = {
+        ...previousSong,
+        title: newTitle,
+        artist: newArtist,
+      };
+
+      savingRename = true;
+      saveButton.disabled = true;
+      cancelButton.disabled = true;
+      const ok = await persistSong(id, updatedSong);
+      savingRename = false;
+      saveButton.disabled = false;
+      cancelButton.disabled = false;
+
+      if (ok === false) {
+        localSongs[id] = previousSong;
+        if (
+          window.songStorage &&
+          typeof window.songStorage.writeLocalCache === "function"
+        ) {
+          const cache = window.songStorage.readLocalCache
+            ? window.songStorage.readLocalCache()
+            : {};
+          cache[id] = previousSong;
+          window.songStorage.writeLocalCache(cache);
+        }
+        showRenameError("Save failed. Try again.");
+        return;
+      }
+
+      updateDisplayedSongMeta(id, updatedSong);
+      closeRenameDialog();
+      if (typeof onSaved === "function") {
+        onSaved(updatedSong);
       }
     }
 
-    if (!match) return false;
-    const [id, song] = match;
-    displaySong({ ...song, __songId: id });
-    return true;
-  };
+    cancelButton.addEventListener("click", closeRenameDialog);
+    dialog.addEventListener("submit", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      saveRename();
+    });
+    dialog.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        saveRename();
+      }
+    });
+    document.body.appendChild(overlay);
+    renameDialogEl = overlay;
+    document.addEventListener("keydown", handleRenameDialogKeydown, true);
+    titleInput.focus();
+    titleInput.select();
+  }
 
   // Function to display and manage saved songs
   function showSavedSongs() {
@@ -573,7 +763,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     const songsList = document.createElement("ul");
     songsList.classList.add("songs-list");
 
-    const savedSongsEntries = Object.entries(localSongs);
+    const savedSongsEntries = getSongsInSortOrder().map((song) => [
+      song.__songId,
+      song,
+    ]);
 
     if (savedSongsEntries.length === 0) {
       const noSongs = document.createElement("p");
@@ -602,40 +795,21 @@ document.addEventListener("DOMContentLoaded", async () => {
         const renameButton = document.createElement("button");
         renameButton.textContent = "Rename";
         renameButton.addEventListener("click", () => {
-          const newTitle = prompt("Enter new song title:", song.title);
-          if (newTitle === null) return; // Cancelled
-          const newArtist = prompt("Enter new artist name:", song.artist);
-          if (newArtist === null) return; // Cancelled
-          if (!newTitle.trim() || !newArtist.trim()) {
-            alert("Title and artist cannot be empty.");
-            return;
-          }
-          // Check for duplicate
-          const duplicate = Object.values(localSongs).some(
-            (s, idx) =>
-              s.title === newTitle.trim() &&
-              s.artist === newArtist.trim() &&
-              Object.keys(localSongs)[idx] !== id
-          );
-          if (duplicate) {
-            alert("A song with this title and artist already exists.");
-            return;
-          }
-          song.title = newTitle.trim();
-          song.artist = newArtist.trim();
-          localSongs[id] = song;
-          persistSongs();
-          showSavedSongs();
+          openRenameDialog(id, song, () => {
+            showSavedSongs();
+          });
         });
         songItem.appendChild(renameButton);
 
         const deleteButton = document.createElement("button");
         deleteButton.textContent = "Delete";
         deleteButton.classList.add("delete-button");
-        deleteButton.addEventListener("click", () => {
+        deleteButton.addEventListener("click", async () => {
           if (confirm(`Delete "${song.title}" from saved songs?`)) {
-            delete localSongs[id];
-            persistSongs();
+            const ok = await persistDelete(id);
+            if (ok === false) {
+              await refreshSongsFromStorage();
+            }
             showSavedSongs(); // Refresh the list
           }
         });
@@ -717,7 +891,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     header.innerHTML = `<h3>Saved Songs</h3>`;
     savedSongsContainer.appendChild(header);
 
-    const savedSongsEntries = Object.entries(savedSongsData);
+    const savedSongsEntries = getSongsInSortOrder().map((song) => [
+      song.__songId,
+      song,
+    ]);
 
     if (savedSongsEntries.length === 0) {
       const noSongs = document.createElement("p");
@@ -728,9 +905,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else {
       const songsList = document.createElement("ul");
       songsList.classList.add("songs-list");
-
-      // Sort by newest first
-      savedSongsEntries.sort((a, b) => b[0].localeCompare(a[0]));
 
       savedSongsEntries.forEach(([id, song]) => {
         const songItem = document.createElement("li");
@@ -755,30 +929,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         renameButton.textContent = "Rename";
         renameButton.addEventListener("click", (e) => {
           e.stopPropagation();
-          const newTitle = prompt("Enter new song title:", song.title);
-          if (newTitle === null) return; // Cancelled
-          const newArtist = prompt("Enter new artist name:", song.artist);
-          if (newArtist === null) return; // Cancelled
-          if (!newTitle.trim() || !newArtist.trim()) {
-            alert("Title and artist cannot be empty.");
-            return;
-          }
-          // Check for duplicate
-          const duplicate = Object.values(localSongs).some(
-            (s, idx) =>
-              s.title === newTitle.trim() &&
-              s.artist === newArtist.trim() &&
-              Object.keys(localSongs)[idx] !== id
-          );
-          if (duplicate) {
-            alert("A song with this title and artist already exists.");
-            return;
-          }
-          song.title = newTitle.trim();
-          song.artist = newArtist.trim();
-          localSongs[id] = song;
-          persistSongs();
-          updateSavedSongsDropdown();
+          openRenameDialog(id, song, () => {
+            updateSavedSongsDropdown();
+          });
         });
         songItem.appendChild(renameButton);
 
@@ -786,11 +939,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         deleteButton.textContent = "X";
         deleteButton.classList.add("delete-button");
         deleteButton.title = "Delete Song";
-        deleteButton.addEventListener("click", (e) => {
+        deleteButton.addEventListener("click", async (e) => {
           e.stopPropagation();
           if (confirm(`Delete "${song.title}" from saved songs?`)) {
-            delete localSongs[id];
-            persistSongs();
+            const ok = await persistDelete(id);
+            if (ok === false) {
+              await refreshSongsFromStorage();
+            }
             updateSavedSongsDropdown(); // Refresh the list
           }
         });
@@ -861,15 +1016,20 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
 
       const reader = new FileReader();
-      reader.onload = (event) => {
+      reader.onload = async (event) => {
         try {
           const importedData = JSON.parse(event.target.result);
 
           // Validate imported data format
-          if (typeof importedData !== "object") {
+          if (typeof importedData !== "object" || importedData === null) {
             showImportStatus("Error: Invalid data format.", "error");
             return;
           }
+
+          const importedSongs =
+            importedData.songs && typeof importedData.songs === "object"
+              ? importedData.songs
+              : importedData;
 
           // Get current songs
           const currentSongs = { ...localSongs };
@@ -880,9 +1040,9 @@ document.addEventListener("DOMContentLoaded", async () => {
           let updatedSongs = 0;
 
           // Process imported songs
-          Object.entries(importedData).forEach(([id, song]) => {
+          Object.entries(importedSongs).forEach(([id, song]) => {
             // Validate song data
-            if (!song.title || !song.artist || !song.content) {
+            if (!song || typeof song !== "object" || !song.title || !song.artist || !song.content) {
               return; // Skip invalid entries
             }
 
@@ -898,11 +1058,12 @@ document.addEventListener("DOMContentLoaded", async () => {
 
             totalImported++;
 
-            // Check if song already exists
             const existingEntry = Object.entries(currentSongs).find(
-              ([_, savedSong]) =>
-                savedSong.title === song.title &&
-                savedSong.artist === song.artist
+              ([savedId, savedSong]) =>
+                (song.syncId && savedSong.syncId === song.syncId) ||
+                savedId === id ||
+                (savedSong.title === song.title &&
+                  savedSong.artist === song.artist)
             );
 
             if (existingEntry) {
@@ -934,6 +1095,9 @@ document.addEventListener("DOMContentLoaded", async () => {
               } else if (!song.syncId) {
                 song.syncId = generateSyncId();
               }
+              if (typeof song.hidden === "undefined" && existingSong.hidden) {
+                song.hidden = existingSong.hidden;
+              }
               currentSongs[existingId] = song;
             } else {
               newSongs++;
@@ -952,10 +1116,15 @@ document.addEventListener("DOMContentLoaded", async () => {
           Object.keys(localSongs).forEach((key) => delete localSongs[key]);
           Object.assign(localSongs, currentSongs);
           ensureSongSyncIds(localSongs);
-          persistSongs();
-
-          // Update UI and show status message
+          const ok = await persistSongs();
           updateSavedSongsDropdown();
+          if (ok === false) {
+            showImportStatus(
+              "Import saved locally, but the server library could not be updated.",
+              "error"
+            );
+            return;
+          }
           showImportStatus(
             `Import successful: ${totalImported} songs imported (${newSongs} new, ${updatedSongs} updated).`,
             "success"
@@ -1003,8 +1172,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   let searchInput = null; // Store reference to search input
   const SORT_MODE_STORAGE_KEY = "songSortMode";
   const SEARCH_FILTER_STORAGE_KEY = "songSearchFilter";
+  const MEAT_FILTER_STORAGE_KEY = "songMeatSmoothieFilter";
+  const SHOW_HIDDEN_STORAGE_KEY = "songShowHidden";
+  let openSongRowMenu = null;
   const sortModes = [
-    { id: "meatSmoothie", label: "Meat Smoothie" },
     { id: "newest", label: "Newest First" },
     { id: "oldest", label: "Oldest First" },
     { id: "songAZ", label: "Song Name (A-Ö)" },
@@ -1014,20 +1185,46 @@ document.addEventListener("DOMContentLoaded", async () => {
     { id: "playCount", label: "Most Played" },
     { id: "leastPlayed", label: "Least Played" },
     { id: "recentlyPlayed", label: "Recently Played" },
+    { id: "leastRecentlyPlayed", label: "Least Recently Played" },
+  ];
+  const columnSorts = [
+    { id: "name", label: "Name", defaultMode: "songAZ", otherMode: "songZA" },
+    { id: "artist", label: "Artist", defaultMode: "artistAZ", otherMode: "artistZA" },
+    { id: "added", label: "Added", defaultMode: "newest", otherMode: "oldest" },
+    {
+      id: "lastPlayed",
+      label: "Last played",
+      defaultMode: "recentlyPlayed",
+      otherMode: "leastRecentlyPlayed",
+    },
+    { id: "plays", label: "Plays", defaultMode: "playCount", otherMode: "leastPlayed" },
   ];
 
   function isMeatSmoothieArtist(artist) {
     return String(artist || "").trim().toLowerCase() === "meat smoothie";
   }
 
-  function applySortModeFilters(entries, sortMode) {
-    if (sortMode !== "meatSmoothie") return entries;
-    return entries.filter(([, song]) => isMeatSmoothieArtist(song.artist));
+  function isSongHidden(song) {
+    return !!(song && song.hidden);
+  }
+
+  function applyHiddenFilter(entries) {
+    if (showHiddenSongs) return entries;
+    return entries.filter(([, song]) => !isSongHidden(song));
+  }
+
+  function applySortModeFilters(entries) {
+    let filtered = applyHiddenFilter(entries);
+    if (!meatSmoothieOnly) return filtered;
+    return filtered.filter(([, song]) => isMeatSmoothieArtist(song.artist));
   }
 
   function readStoredSortMode() {
     try {
       const stored = localStorage.getItem(SORT_MODE_STORAGE_KEY);
+      if (stored === "meatSmoothie") {
+        return "songAZ";
+      }
       if (stored && sortModes.some((mode) => mode.id === stored)) {
         return stored;
       }
@@ -1035,6 +1232,43 @@ document.addEventListener("DOMContentLoaded", async () => {
       /* ignore */
     }
     return "newest";
+  }
+
+  function readStoredMeatFilter() {
+    try {
+      if (localStorage.getItem(SORT_MODE_STORAGE_KEY) === "meatSmoothie") {
+        return true;
+      }
+      return localStorage.getItem(MEAT_FILTER_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  function persistMeatFilter(enabled) {
+    meatSmoothieOnly = !!enabled;
+    try {
+      localStorage.setItem(MEAT_FILTER_STORAGE_KEY, meatSmoothieOnly ? "true" : "false");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function readStoredShowHidden() {
+    try {
+      return localStorage.getItem(SHOW_HIDDEN_STORAGE_KEY) === "true";
+    } catch {
+      return false;
+    }
+  }
+
+  function persistShowHidden(enabled) {
+    showHiddenSongs = !!enabled;
+    try {
+      localStorage.setItem(SHOW_HIDDEN_STORAGE_KEY, showHiddenSongs ? "true" : "false");
+    } catch {
+      /* ignore */
+    }
   }
 
   function persistSortMode(mode) {
@@ -1064,35 +1298,40 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   let currentSortMode = readStoredSortMode();
   let persistedSearchFilter = readStoredSearchFilter();
+  let meatSmoothieOnly = readStoredMeatFilter();
+  let showHiddenSongs = readStoredShowHidden();
 
   // Function to sort songs based on current sort mode
   function sortSongs(songsArray, sortMode) {
     const sorted = [...songsArray]; // Create a copy to avoid mutating original
 
     switch (sortMode) {
-      case "meatSmoothie":
-        sorted.sort((a, b) =>
-          a[1].title.localeCompare(b[1].title, "fi", { sensitivity: "base" })
-        );
-        break;
       case "songAZ":
         sorted.sort((a, b) =>
-          a[1].title.localeCompare(b[1].title, "fi", { sensitivity: "base" })
+          String(a[1].title || "").localeCompare(String(b[1].title || ""), "fi", {
+            sensitivity: "base",
+          })
         );
         break;
       case "songZA":
         sorted.sort((a, b) =>
-          b[1].title.localeCompare(a[1].title, "fi", { sensitivity: "base" })
+          String(b[1].title || "").localeCompare(String(a[1].title || ""), "fi", {
+            sensitivity: "base",
+          })
         );
         break;
       case "artistAZ":
         sorted.sort((a, b) =>
-          a[1].artist.localeCompare(b[1].artist, "fi", { sensitivity: "base" })
+          String(a[1].artist || "").localeCompare(String(b[1].artist || ""), "fi", {
+            sensitivity: "base",
+          })
         );
         break;
       case "artistZA":
         sorted.sort((a, b) =>
-          b[1].artist.localeCompare(a[1].artist, "fi", { sensitivity: "base" })
+          String(b[1].artist || "").localeCompare(String(a[1].artist || ""), "fi", {
+            sensitivity: "base",
+          })
         );
         break;
       case "playCount":
@@ -1117,6 +1356,16 @@ document.addEventListener("DOMContentLoaded", async () => {
           if (!dateA) return 1; // missing dates last
           if (!dateB) return -1;
           return dateB.localeCompare(dateA);
+        });
+        break;
+      case "leastRecentlyPlayed":
+        sorted.sort((a, b) => {
+          const dateA = a[1].lastPlayedAt || "";
+          const dateB = b[1].lastPlayedAt || "";
+          if (!dateA && !dateB) return 0;
+          if (!dateA) return 1;
+          if (!dateB) return -1;
+          return dateA.localeCompare(dateB);
         });
         break;
       case "oldest":
@@ -1145,7 +1394,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const searchTerm = searchInput ? searchInput.value.toLowerCase().trim() : "";
     
     // Start with all songs, then sort-mode filters (e.g. Meat Smoothie)
-    let songsToSort = applySortModeFilters(allSongsData, currentSortMode);
+    let songsToSort = applySortModeFilters(allSongsData);
     
     // Apply search filter if needed
     if (searchTerm) {
@@ -1171,12 +1420,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     currentSortMode = sortModes[nextIndex].id;
     persistSortMode(currentSortMode);
     
-    // Update the select element if it exists
-    const sortSelect = document.getElementById("sort-mode-select");
-    if (sortSelect) {
-      sortSelect.value = currentSortMode;
-    }
-    
+    updateColumnSortHeaders();
     applySortAndRender();
   }
 
@@ -1186,22 +1430,64 @@ document.addEventListener("DOMContentLoaded", async () => {
     const prevIndex = (currentIndex - 1 + sortModes.length) % sortModes.length;
     currentSortMode = sortModes[prevIndex].id;
     persistSortMode(currentSortMode);
-    
-    // Update the select element if it exists
-    const sortSelect = document.getElementById("sort-mode-select");
-    if (sortSelect) {
-      sortSelect.value = currentSortMode;
-    }
-    
+    updateColumnSortHeaders();
     applySortAndRender();
+  }
+
+  function toggleColumnSort(columnId) {
+    const column = columnSorts.find((entry) => entry.id === columnId);
+    if (!column) return;
+    if (currentSortMode === column.defaultMode) {
+      currentSortMode = column.otherMode;
+    } else {
+      currentSortMode = column.defaultMode;
+    }
+    persistSortMode(currentSortMode);
+    updateColumnSortHeaders();
+    applySortAndRender();
+  }
+
+  function updateColumnSortHeaders() {
+    document.querySelectorAll(".fullscreen-songs-column").forEach((button) => {
+      const column = columnSorts.find((entry) => entry.id === button.dataset.column);
+      if (!column) return;
+      const isDefault = currentSortMode === column.defaultMode;
+      const isOther = currentSortMode === column.otherMode;
+      button.classList.toggle("is-active", isDefault || isOther);
+      const descendingModes = [
+        "newest",
+        "recentlyPlayed",
+        "playCount",
+        "songZA",
+        "artistZA",
+      ];
+      const activeMode = isDefault
+        ? column.defaultMode
+        : isOther
+          ? column.otherMode
+          : "";
+      button.setAttribute(
+        "aria-sort",
+        !activeMode
+          ? "none"
+          : descendingModes.includes(activeMode)
+            ? "descending"
+            : "ascending"
+      );
+      const indicator = button.querySelector(".fullscreen-songs-column-indicator");
+      if (indicator) {
+        indicator.textContent = isDefault || isOther
+          ? button.getAttribute("aria-sort") === "descending"
+            ? "▼"
+            : "▲"
+          : "";
+      }
+    });
   }
 
   // Current song list for prev/next: sticky search filter + sticky sort
   function getSongsInSortOrder() {
-    let entries = applySortModeFilters(
-      Object.entries(localSongs),
-      currentSortMode
-    );
+    let entries = applySortModeFilters(Object.entries(localSongs));
     const searchTerm = persistedSearchFilter.toLowerCase().trim();
     if (searchTerm) {
       entries = entries.filter(([, song]) => {
@@ -1218,12 +1504,218 @@ document.addEventListener("DOMContentLoaded", async () => {
     const uniqueSongs = [];
     const seen = new Set();
     for (const [id, song] of sorted) {
-      const key = `${song.title}-${song.artist}`;
+      const key = song.syncId || id;
       if (seen.has(key)) continue;
       seen.add(key);
       uniqueSongs.push({ ...song, __songId: id });
     }
     return uniqueSongs;
+  }
+
+  function ensureSongsTable(content) {
+    let table = content.querySelector(".fullscreen-songs-table");
+    if (!table) {
+      table = document.createElement("div");
+      table.classList.add("fullscreen-songs-table");
+      content.appendChild(table);
+    }
+    return table;
+  }
+
+  function createColumnHeaderRow() {
+    const row = document.createElement("div");
+    row.classList.add("fullscreen-songs-columns");
+    row.setAttribute("role", "row");
+
+    columnSorts.forEach((column) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.classList.add("fullscreen-songs-column");
+      button.dataset.column = column.id;
+      button.title = `Sort by ${column.label}`;
+      const label = document.createElement("span");
+      label.textContent = column.label;
+      const indicator = document.createElement("span");
+      indicator.classList.add("fullscreen-songs-column-indicator");
+      button.appendChild(label);
+      button.appendChild(indicator);
+      button.addEventListener("click", () => {
+        toggleColumnSort(column.id);
+      });
+      row.appendChild(button);
+    });
+
+    const actionsSpacer = document.createElement("span");
+    actionsSpacer.classList.add("fullscreen-songs-column-actions");
+    actionsSpacer.textContent = "";
+    row.appendChild(actionsSpacer);
+    return row;
+  }
+
+  function createFullscreenSongItem(id, song, index) {
+    const songItem = document.createElement("li");
+    songItem.dataset.songId = id;
+    songItem.dataset.index = index;
+    if (index === selectedSongIndex) {
+      songItem.classList.add("selected");
+    }
+
+    const nameCell = document.createElement("div");
+    nameCell.classList.add("fullscreen-songs-title");
+    nameCell.textContent = song.title || "Untitled";
+
+    const artistCell = document.createElement("div");
+    artistCell.classList.add("fullscreen-songs-artist");
+    artistCell.textContent = song.artist || "Unknown";
+
+    const addedCell = document.createElement("div");
+    addedCell.classList.add("fullscreen-songs-added");
+    addedCell.textContent = formatMetaDate(song.dateAdded || id) || "—";
+
+    const lastPlayedCell = document.createElement("div");
+    lastPlayedCell.classList.add("fullscreen-songs-last-played");
+    lastPlayedCell.textContent = formatMetaDate(song.lastPlayedAt) || "—";
+
+    const playsCell = document.createElement("div");
+    playsCell.classList.add("fullscreen-songs-plays");
+    playsCell.textContent = String(song.playCount || 0);
+
+    if (isSongHidden(song)) {
+      songItem.classList.add("is-hidden");
+    }
+
+    const actions = document.createElement("div");
+    actions.classList.add("fullscreen-songs-actions");
+
+    const menuButton = document.createElement("button");
+    menuButton.type = "button";
+    menuButton.classList.add("fullscreen-songs-menu-button");
+    menuButton.setAttribute("aria-label", `Actions for ${song.title || "song"}`);
+    menuButton.setAttribute("aria-haspopup", "menu");
+    menuButton.innerHTML = '<i class="fas fa-ellipsis-v" aria-hidden="true"></i>';
+    menuButton.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectSongInFullscreen(index);
+      toggleSongRowMenu(menuButton, id, song);
+    });
+    actions.appendChild(menuButton);
+
+    songItem.appendChild(nameCell);
+    songItem.appendChild(artistCell);
+    songItem.appendChild(addedCell);
+    songItem.appendChild(lastPlayedCell);
+    songItem.appendChild(playsCell);
+    songItem.appendChild(actions);
+
+    songItem.addEventListener("click", (e) => {
+      if (e.target.closest(".fullscreen-songs-actions")) return;
+      if (index === selectedSongIndex && songItem.classList.contains("selected")) {
+        loadSongFromLibrary(song);
+        return;
+      }
+      selectSongInFullscreen(index);
+    });
+
+    return songItem;
+  }
+
+  function loadSongFromLibrary(song) {
+    closeSongRowMenu();
+    displaySong(song);
+    closeFullscreenSavedSongs();
+  }
+
+  function closeSongRowMenu() {
+    if (!openSongRowMenu) return;
+    openSongRowMenu.remove();
+    openSongRowMenu = null;
+    document.removeEventListener("click", handleSongRowMenuOutsideClick, true);
+  }
+
+  function handleSongRowMenuOutsideClick(e) {
+    if (!openSongRowMenu) return;
+    if (openSongRowMenu.contains(e.target)) return;
+    if (e.target.closest(".fullscreen-songs-menu-button")) return;
+    closeSongRowMenu();
+  }
+
+  function toggleSongRowMenu(button, id, song) {
+    const alreadyOpen = openSongRowMenu && openSongRowMenu.dataset.songId === id;
+    closeSongRowMenu();
+    if (alreadyOpen) return;
+
+    const menu = document.createElement("div");
+    menu.className = "fullscreen-songs-row-menu";
+    menu.dataset.songId = id;
+    menu.setAttribute("role", "menu");
+
+    const renameItem = document.createElement("button");
+    renameItem.type = "button";
+    renameItem.setAttribute("role", "menuitem");
+    renameItem.textContent = "Rename";
+    renameItem.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeSongRowMenu();
+      renameSongInFullscreen(id, song);
+    });
+
+    const hideItem = document.createElement("button");
+    hideItem.type = "button";
+    hideItem.setAttribute("role", "menuitem");
+    hideItem.textContent = isSongHidden(song) ? "Unhide" : "Hide";
+    hideItem.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSongHidden(id, !isSongHidden(song));
+    });
+
+    const deleteItem = document.createElement("button");
+    deleteItem.type = "button";
+    deleteItem.classList.add("is-danger");
+    deleteItem.setAttribute("role", "menuitem");
+    deleteItem.textContent = "Delete";
+    deleteItem.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeSongRowMenu();
+      deleteSongInFullscreen(id, song);
+    });
+
+    menu.appendChild(renameItem);
+    menu.appendChild(hideItem);
+    menu.appendChild(deleteItem);
+    document.body.appendChild(menu);
+
+    const rect = button.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    let top = rect.bottom + 4;
+    if (top + menuRect.height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - menuRect.height - 4);
+    }
+    let left = rect.right - menuRect.width;
+    left = Math.min(Math.max(8, left), window.innerWidth - menuRect.width - 8);
+    menu.style.top = `${top}px`;
+    menu.style.left = `${left}px`;
+
+    openSongRowMenu = menu;
+    document.addEventListener("click", handleSongRowMenuOutsideClick, true);
+  }
+
+  async function setSongHidden(id, hidden) {
+    closeSongRowMenu();
+    const current = localSongs[id];
+    if (!current) return;
+    const updatedSong = { ...current };
+    if (hidden) {
+      updatedSong.hidden = true;
+    } else {
+      delete updatedSong.hidden;
+    }
+    const ok = await persistSong(id, updatedSong);
+    if (ok === false) {
+      await refreshSongsFromStorage();
+    }
+    allSongsData = Object.entries(localSongs);
+    applySortAndRender();
+    updateSavedSongsDropdown();
   }
 
   // Show fullscreen saved songs view
@@ -1272,36 +1764,29 @@ document.addEventListener("DOMContentLoaded", async () => {
     searchContainer.appendChild(searchInput);
     searchContainer.appendChild(clearSearchButton);
 
-    // Add sort selector
-    const sortContainer = document.createElement("div");
-    sortContainer.classList.add("fullscreen-songs-sort");
-
-    const sortLabel = document.createElement("span");
-    sortLabel.classList.add("sort-label");
-    sortLabel.textContent = "Sort:";
-
-    const sortSelect = document.createElement("select");
-    sortSelect.id = "sort-mode-select";
-    sortSelect.classList.add("sort-select");
-
-    sortModes.forEach((mode) => {
-      const option = document.createElement("option");
-      option.value = mode.id;
-      option.textContent = mode.label;
-      if (mode.id === currentSortMode) {
-        option.selected = true;
-      }
-      sortSelect.appendChild(option);
-    });
-
-    sortSelect.addEventListener("change", (e) => {
-      currentSortMode = e.target.value;
-      persistSortMode(currentSortMode);
+    const meatFilterLabel = document.createElement("label");
+    meatFilterLabel.classList.add("fullscreen-songs-meat-filter");
+    const meatFilterInput = document.createElement("input");
+    meatFilterInput.type = "checkbox";
+    meatFilterInput.checked = meatSmoothieOnly;
+    meatFilterInput.addEventListener("change", () => {
+      persistMeatFilter(meatFilterInput.checked);
       applySortAndRender();
     });
+    meatFilterLabel.appendChild(meatFilterInput);
+    meatFilterLabel.appendChild(document.createTextNode("Meat Smoothie"));
 
-    sortContainer.appendChild(sortLabel);
-    sortContainer.appendChild(sortSelect);
+    const hiddenFilterLabel = document.createElement("label");
+    hiddenFilterLabel.classList.add("fullscreen-songs-meat-filter");
+    const hiddenFilterInput = document.createElement("input");
+    hiddenFilterInput.type = "checkbox";
+    hiddenFilterInput.checked = showHiddenSongs;
+    hiddenFilterInput.addEventListener("change", () => {
+      persistShowHidden(hiddenFilterInput.checked);
+      applySortAndRender();
+    });
+    hiddenFilterLabel.appendChild(hiddenFilterInput);
+    hiddenFilterLabel.appendChild(document.createTextNode("Show hidden"));
 
     const closeButton = document.createElement("button");
     closeButton.classList.add("fullscreen-songs-close");
@@ -1310,7 +1795,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     headerTop.appendChild(title);
     headerTop.appendChild(searchContainer);
-    headerTop.appendChild(sortContainer);
+    headerTop.appendChild(meatFilterLabel);
+    headerTop.appendChild(hiddenFilterLabel);
     headerTop.appendChild(closeButton);
     header.appendChild(headerTop);
     
@@ -1331,7 +1817,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else {
       // Store all songs data; apply sticky search + sort-mode filters
       allSongsData = savedSongsEntries;
-      let songsToSort = applySortModeFilters(allSongsData, currentSortMode);
+      let songsToSort = applySortModeFilters(allSongsData);
       const searchTerm = persistedSearchFilter.toLowerCase().trim();
       if (searchTerm) {
         songsToSort = songsToSort.filter(([, song]) => {
@@ -1343,84 +1829,34 @@ document.addEventListener("DOMContentLoaded", async () => {
       fullscreenSongsList = sortSongs(songsToSort, currentSortMode);
       selectedSongIndex = 0;
 
-      const songsList = document.createElement("ul");
-      songsList.classList.add("fullscreen-songs-list");
-      songsList.id = "fullscreen-songs-list";
+      const table = document.createElement("div");
+      table.classList.add("fullscreen-songs-table");
+      table.appendChild(createColumnHeaderRow());
 
-      fullscreenSongsList.forEach(([id, song], index) => {
-        const songItem = document.createElement("li");
-        songItem.dataset.songId = id;
-        songItem.dataset.index = index;
+      if (fullscreenSongsList.length === 0) {
+        const emptyMessage = document.createElement("div");
+        emptyMessage.classList.add("fullscreen-songs-empty");
+        emptyMessage.textContent = persistedSearchFilter
+          ? "No songs match your search."
+          : "No songs to show.";
+        table.appendChild(emptyMessage);
+      } else {
+        const songsList = document.createElement("ul");
+        songsList.classList.add("fullscreen-songs-list");
+        songsList.id = "fullscreen-songs-list";
 
-        if (index === selectedSongIndex) {
-          songItem.classList.add("selected");
-        }
-
-        // Song info
-        const songInfo = document.createElement("div");
-        songInfo.classList.add("fullscreen-songs-info");
-
-        const songTitle = document.createElement("div");
-        songTitle.classList.add("fullscreen-songs-title");
-        songTitle.textContent = song.title;
-
-        const songArtist = document.createElement("div");
-        songArtist.classList.add("fullscreen-songs-artist");
-        songArtist.textContent = `by ${song.artist}`;
-
-        songInfo.appendChild(songTitle);
-        songInfo.appendChild(songArtist);
-        appendPlayMeta(songInfo, song, id);
-
-        // Actions
-        const actions = document.createElement("div");
-        actions.classList.add("fullscreen-songs-actions");
-
-        const loadButton = document.createElement("button");
-        loadButton.classList.add("fullscreen-songs-load");
-        loadButton.textContent = "Load";
-        loadButton.addEventListener("click", () => {
-          displaySong(song);
-          closeFullscreenSavedSongs();
+        fullscreenSongsList.forEach(([id, song], index) => {
+          songsList.appendChild(createFullscreenSongItem(id, song, index));
         });
 
-        const renameButton = document.createElement("button");
-        renameButton.classList.add("fullscreen-songs-rename");
-        renameButton.textContent = "Rename";
-        renameButton.addEventListener("click", (e) => {
-          e.stopPropagation();
-          renameSongInFullscreen(id, song, songItem);
-        });
+        table.appendChild(songsList);
 
-        const deleteButton = document.createElement("button");
-        deleteButton.classList.add("fullscreen-songs-delete");
-        deleteButton.textContent = "Delete";
-        deleteButton.addEventListener("click", (e) => {
-          e.stopPropagation();
-          deleteSongInFullscreen(id, song);
-        });
-
-        actions.appendChild(loadButton);
-        actions.appendChild(renameButton);
-        actions.appendChild(deleteButton);
-
-        songItem.appendChild(songInfo);
-        songItem.appendChild(actions);
-
-        // Add click handler for song selection
-        songItem.addEventListener("click", () => {
-          selectSongInFullscreen(index);
-        });
-
-        songsList.appendChild(songItem);
-      });
-
-      content.appendChild(songsList);
-
-      // Ensure first song is selected and visible
-      setTimeout(() => {
-        selectSongInFullscreen(0);
-      }, 100);
+        // Ensure first song is selected and visible
+        setTimeout(() => {
+          selectSongInFullscreen(0);
+        }, 100);
+      }
+      content.appendChild(table);
     }
 
     fullscreenSongsView.appendChild(content);
@@ -1430,13 +1866,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     instructions.classList.add("fullscreen-songs-instructions");
     instructions.innerHTML = `
       <strong>Search:</strong> Type to filter • 
-      <kbd>↑</kbd><kbd>↓</kbd> Navigate • <kbd>Enter</kbd> Load Song • 
-      <kbd>←</kbd><kbd>→</kbd> Change Sort • <kbd>R</kbd> Rename • <kbd>Delete</kbd> Remove • <kbd>Esc</kbd> Clear/Close
+      <kbd>↑</kbd><kbd>↓</kbd> Navigate • Click selected row or <kbd>Enter</kbd> Load Song • 
+      <kbd>←</kbd><kbd>→</kbd> Change Sort • Click a column to sort • <kbd>R</kbd> Rename • <kbd>Delete</kbd> Remove • <kbd>Esc</kbd> Clear/Close
     `;
     fullscreenSongsView.appendChild(instructions);
 
     // Add to DOM
     document.body.appendChild(fullscreenSongsView);
+    updateColumnSortHeaders();
 
     // Add event listeners for keyboard navigation
     document.addEventListener("keydown", handleFullscreenSongsKeydown);
@@ -1449,6 +1886,8 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Close fullscreen saved songs view
   function closeFullscreenSavedSongs() {
+    closeRenameDialog();
+    closeSongRowMenu();
     if (fullscreenSongsView) {
       document.removeEventListener("keydown", handleFullscreenSongsKeydown);
       document.body.removeChild(fullscreenSongsView);
@@ -1463,6 +1902,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Handle keyboard navigation in fullscreen view
   function handleFullscreenSongsKeydown(e) {
     if (!fullscreenSongsView) return;
+    if (isRenameDialogOpen()) return;
+
+    if (e.key === "Escape" && openSongRowMenu) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSongRowMenu();
+      return;
+    }
 
     // Don't handle keys if there are no songs
     if (fullscreenSongsList.length === 0) {
@@ -1559,10 +2006,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   function renderFilteredSongs() {
     const content = document.querySelector(".fullscreen-songs-content");
     if (!content) return;
+    closeSongRowMenu();
     
+    const table = ensureSongsTable(content);
+
     // Get or create the songs list element
     let songsList = document.getElementById("fullscreen-songs-list");
     
+    if (!table.querySelector(".fullscreen-songs-columns") && allSongsData.length > 0) {
+      table.insertBefore(createColumnHeaderRow(), table.firstChild);
+    }
+
     if (fullscreenSongsList.length === 0) {
       // Remove the list if it exists
       if (songsList) {
@@ -1570,7 +2024,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
       
       // Remove any existing empty message
-      const existingEmpty = content.querySelector(".fullscreen-songs-empty");
+      const existingEmpty = table.querySelector(".fullscreen-songs-empty");
       if (existingEmpty) {
         existingEmpty.remove();
       }
@@ -1578,13 +2032,19 @@ document.addEventListener("DOMContentLoaded", async () => {
       // Add empty message
       const emptyMessage = document.createElement("div");
       emptyMessage.classList.add("fullscreen-songs-empty");
-      emptyMessage.textContent = "No songs match your search.";
-      content.appendChild(emptyMessage);
+      const searchTerm = searchInput
+        ? searchInput.value.toLowerCase().trim()
+        : persistedSearchFilter.toLowerCase().trim();
+      emptyMessage.textContent = searchTerm
+        ? "No songs match your search."
+        : "No songs to show.";
+      table.appendChild(emptyMessage);
+      updateColumnSortHeaders();
       return;
     }
     
     // Remove any empty message
-    const existingEmpty = content.querySelector(".fullscreen-songs-empty");
+    const existingEmpty = table.querySelector(".fullscreen-songs-empty");
     if (existingEmpty) {
       existingEmpty.remove();
     }
@@ -1594,7 +2054,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       songsList = document.createElement("ul");
       songsList.classList.add("fullscreen-songs-list");
       songsList.id = "fullscreen-songs-list";
-      content.appendChild(songsList);
+      table.appendChild(songsList);
     }
     
     // Clear current list content
@@ -1602,72 +2062,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     
     // Render filtered songs
     fullscreenSongsList.forEach(([id, song], index) => {
-      const songItem = document.createElement("li");
-      songItem.dataset.songId = id;
-      songItem.dataset.index = index;
-
-      if (index === selectedSongIndex) {
-        songItem.classList.add("selected");
-      }
-
-      // Song info
-      const songInfo = document.createElement("div");
-      songInfo.classList.add("fullscreen-songs-info");
-
-      const songTitle = document.createElement("div");
-      songTitle.classList.add("fullscreen-songs-title");
-      songTitle.textContent = song.title;
-
-      const songArtist = document.createElement("div");
-      songArtist.classList.add("fullscreen-songs-artist");
-      songArtist.textContent = `by ${song.artist}`;
-
-      songInfo.appendChild(songTitle);
-      songInfo.appendChild(songArtist);
-      appendPlayMeta(songInfo, song, id);
-
-      // Actions
-      const actions = document.createElement("div");
-      actions.classList.add("fullscreen-songs-actions");
-
-      const loadButton = document.createElement("button");
-      loadButton.classList.add("fullscreen-songs-load");
-      loadButton.textContent = "Load";
-      loadButton.addEventListener("click", () => {
-        displaySong(song);
-        closeFullscreenSavedSongs();
-      });
-
-      const renameButton = document.createElement("button");
-      renameButton.classList.add("fullscreen-songs-rename");
-      renameButton.textContent = "Rename";
-      renameButton.addEventListener("click", (e) => {
-        e.stopPropagation();
-        renameSongInFullscreen(id, song, songItem);
-      });
-
-      const deleteButton = document.createElement("button");
-      deleteButton.classList.add("fullscreen-songs-delete");
-      deleteButton.textContent = "Delete";
-      deleteButton.addEventListener("click", (e) => {
-        e.stopPropagation();
-        deleteSongInFullscreen(id, song);
-      });
-
-      actions.appendChild(loadButton);
-      actions.appendChild(renameButton);
-      actions.appendChild(deleteButton);
-
-      songItem.appendChild(songInfo);
-      songItem.appendChild(actions);
-
-      // Add click handler for song selection
-      songItem.addEventListener("click", () => {
-        selectSongInFullscreen(index);
-      });
-
-      songsList.appendChild(songItem);
+      songsList.appendChild(createFullscreenSongItem(id, song, index));
     });
+    updateColumnSortHeaders();
     
     // Select first song if available
     if (fullscreenSongsList.length > 0) {
@@ -1713,9 +2110,8 @@ document.addEventListener("DOMContentLoaded", async () => {
       selectedSongIndex >= 0 &&
       selectedSongIndex < fullscreenSongsList.length
     ) {
-      const [id, song] = fullscreenSongsList[selectedSongIndex];
-      displaySong(song);
-      closeFullscreenSavedSongs();
+      const [, song] = fullscreenSongsList[selectedSongIndex];
+      loadSongFromLibrary(song);
     }
   }
 
@@ -1737,57 +2133,29 @@ document.addEventListener("DOMContentLoaded", async () => {
       selectedSongIndex < fullscreenSongsList.length
     ) {
       const [id, song] = fullscreenSongsList[selectedSongIndex];
-      const songItem = document.querySelector(`[data-song-id="${id}"]`);
-      renameSongInFullscreen(id, song, songItem);
+      renameSongInFullscreen(id, song);
     }
   }
 
   // Rename song in fullscreen view
-  function renameSongInFullscreen(id, song, songItem) {
-    const newTitle = prompt("Enter new song title:", song.title);
-    if (newTitle === null) return;
-    const newArtist = prompt("Enter new artist name:", song.artist);
-    if (newArtist === null) return;
-
-    if (!newTitle.trim() || !newArtist.trim()) {
-      alert("Title and artist cannot be empty.");
-      return;
-    }
-
-    // Check for duplicate
-    const duplicate = Object.values(localSongs).some(
-      (s, idx) =>
-        s.title === newTitle.trim() &&
-        s.artist === newArtist.trim() &&
-        Object.keys(localSongs)[idx] !== id
-    );
-
-    if (duplicate) {
-      alert("A song with this title and artist already exists.");
-      return;
-    }
-
-    // Update song data in localStorage
-    const updatedSong = { ...song };
-    updatedSong.title = newTitle.trim();
-    updatedSong.artist = newArtist.trim();
-    localSongs[id] = updatedSong;
-    persistSongs();
-    const savedSongsData = localSongs;
-    const savedSongsEntries = Object.entries(savedSongsData);
-    
-    // Update allSongsData with fresh references
-    allSongsData = savedSongsEntries;
-    
-    // Re-apply current sort and search to refresh the view
-    applySortAndRender();
+  function renameSongInFullscreen(id, song) {
+    openRenameDialog(id, song, () => {
+      allSongsData = Object.entries(localSongs);
+      applySortAndRender();
+      updateSavedSongsDropdown();
+    });
   }
 
   // Delete song in fullscreen view
-  function deleteSongInFullscreen(id, song) {
+  async function deleteSongInFullscreen(id, song) {
     if (confirm(`Delete "${song.title}" from saved songs?`)) {
-      delete localSongs[id];
-      persistSongs();
+      const deleted = await persistDelete(id);
+      if (deleted === false) {
+        await refreshSongsFromStorage();
+        closeFullscreenSavedSongs();
+        showFullscreenSavedSongs();
+        return;
+      }
 
       // Remove from UI and update arrays
       const songItem = document.querySelector(`[data-song-id="${id}"]`);

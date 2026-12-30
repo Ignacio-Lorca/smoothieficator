@@ -1,2 +1,11 @@
 pass
+\!bckp/
 data/songs.json
+data/songs.json.bak
+data/songs.json.tmp
+data/songs.json.lock
+data/now-playing.json
+data/now-playing.json.bak
+data/now-playing.json.tmp
+data/now-playing.json.lock
+data/transport.json

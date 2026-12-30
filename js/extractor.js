@@ -414,9 +414,11 @@ document.addEventListener("DOMContentLoaded", function () {
         let counter = 1;
         let uniqueTitle = baseTitle;
         let uniqueArtist = baseArtist;
-        const savedSongs = JSON.parse(
-          localStorage.getItem("savedSongs") || "{}"
-        );
+        const savedSongs =
+          window.songStorage &&
+          typeof window.songStorage.readLocalCache === "function"
+            ? window.songStorage.readLocalCache()
+            : {};
         const values = Object.values(savedSongs);
         while (
           values.some(

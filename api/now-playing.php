@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . DIRECTORY_SEPARATOR . "json-store.php";
+
 header("Content-Type: application/json; charset=utf-8");
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Methods: GET, OPTIONS");
@@ -24,19 +26,12 @@ if ($_SERVER["REQUEST_METHOD"] !== "GET") {
 }
 
 $dataDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . "data";
-$transportFile = $dataDir . DIRECTORY_SEPARATOR . "transport.json";
+$nowPlayingFile = $dataDir . DIRECTORY_SEPARATOR . "now-playing.json";
 $songsFile = $dataDir . DIRECTORY_SEPARATOR . "songs.json";
 
-$transport = [];
-if (is_file($transportFile)) {
-    $decoded = json_decode((string)file_get_contents($transportFile), true);
-    if (is_array($decoded)) {
-        $transport = $decoded;
-    }
-}
-
-$songId = trim((string)($transport["songId"] ?? ""));
-$updatedAt = (string)($transport["updatedAt"] ?? "");
+$nowPlaying = json_store_read_with_backup($nowPlayingFile) ?? [];
+$songId = trim((string)($nowPlaying["songId"] ?? ""));
+$updatedAt = (string)($nowPlaying["updatedAt"] ?? "");
 if ($updatedAt === "") {
     $updatedAt = gmdate("c");
 }
@@ -50,14 +45,12 @@ if ($songId === "") {
 }
 
 $songsPayload = [];
-if (is_file($songsFile)) {
-    $decodedSongs = json_decode((string)file_get_contents($songsFile), true);
-    if (is_array($decodedSongs)) {
-        if (isset($decodedSongs["songs"]) && is_array($decodedSongs["songs"])) {
-            $songsPayload = $decodedSongs["songs"];
-        } else {
-            $songsPayload = $decodedSongs;
-        }
+$decodedSongs = json_store_read_with_backup($songsFile);
+if (is_array($decodedSongs)) {
+    if (isset($decodedSongs["songs"]) && is_array($decodedSongs["songs"])) {
+        $songsPayload = $decodedSongs["songs"];
+    } else {
+        $songsPayload = $decodedSongs;
     }
 }
 

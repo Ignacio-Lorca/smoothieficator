@@ -139,23 +139,11 @@
           </div>
         </div>
 
-        <div class="sync-status-panel" title="Multi-device sync status">
+        <div class="sync-status-panel" title="Library sync status">
           <div class="sync-status-row">
             <span class="sync-status-label">Songs</span>
             <span id="sync-status" class="sync-status-value hidden"
               >Syncing...</span
-            >
-          </div>
-          <div class="sync-status-row">
-            <span class="sync-status-label">Scroll</span>
-            <span id="transport-sync-status" class="sync-status-value hidden"
-              >Reconnecting scroll sync…</span
-            >
-          </div>
-          <div class="sync-status-row">
-            <span class="sync-status-label">Control</span>
-            <span id="transport-role-status" class="sync-status-value hidden"
-              >Following another device</span
             >
           </div>
         </div>
@@ -293,18 +281,6 @@
               </button>
             </section>
 
-            <section class="tools-menu-section" data-menu-section="sync">
-              <h3 class="tools-menu-heading">Sync</h3>
-              <button
-                type="button"
-                id="release-control-button"
-                class="tools-menu-item"
-                disabled
-                title="Release conductor control so another device can take over"
-              >
-                Release control
-              </button>
-            </section>
           </div>
         </div>
       </div>
@@ -395,17 +371,6 @@
             </div>
           </div>
 
-          <div class="mobile-menu-section" data-menu-section="sync">
-            <h3>Sync</h3>
-            <button
-              class="mobile-menu-button"
-              id="mobile-release-control"
-              type="button"
-              disabled
-            >
-              <i class="fas fa-unlink"></i> Release control
-            </button>
-          </div>
         </div>
 
         <!-- Manual input form for mobile -->
@@ -518,18 +483,36 @@
             <div class="welcome-stats" id="welcome-stats" hidden>
               <dl class="welcome-stats-list"></dl>
             </div>
+            <div class="welcome-updates">
+              <p class="welcome-updates-date">2026/12/30</p>
+              <ul>
+                <li>
+                  Home shows library stats instead of Most/Least played lists,
+                  and those stats stay after returning Home.
+                </li>
+                <li>
+                  The song library is a list with sortable Name, Artist, Added,
+                  Last played, and Plays columns. Dates use yyyy/mm/dd. Meat
+                  Smoothie is a header checkbox.
+                </li>
+                <li>Rename uses one dialog for title and artist.</li>
+                <li>
+                  Click the selected library row again, or press Enter, to load
+                  it. Rename, hide, and delete are in the row menu. Hidden songs
+                  stay out of the list and previous/next unless Show hidden is
+                  on.
+                </li>
+                <li>
+                  Multi-device scroll/control is gone. The public overlay still
+                  shows the current song.
+                </li>
+              </ul>
+            </div>
           </div>
         </div>
       </div>
     </div>
-    <script>
-      window.SMOOTHIEFICATOR_STORAGE_ENDPOINT =
-        "https://smoothieficator.nachosavage.com/api/songs.php";
-      window.SMOOTHIEFICATOR_TRANSPORT_ENDPOINT =
-        "https://smoothieficator.nachosavage.com/api/transport.php";
-    </script>
     <script src="js/storage.js"></script>
-    <script src="js/transport-sync.js"></script>
     <script src="js/chord-diagrams.js"></script>
     <script src="js/song-render.js"></script>
     <script src="js/scraper.js"></script>

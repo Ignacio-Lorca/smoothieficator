@@ -1,11 +1,35 @@
 // Remote + local fallback storage adapter
 (function () {
+  function appApiUrl(fileName) {
+    const path = window.location.pathname || "/";
+    const dir = path.endsWith("/")
+      ? path
+      : path.slice(0, path.lastIndexOf("/") + 1);
+    return dir + "api/" + fileName;
+  }
+
   const REMOTE_ENDPOINT =
-    window.SMOOTHIEFICATOR_STORAGE_ENDPOINT || "/api/songs.php";
-  const TRANSPORT_ENDPOINT =
-    window.SMOOTHIEFICATOR_TRANSPORT_ENDPOINT || "/api/transport.php";
+    window.SMOOTHIEFICATOR_STORAGE_ENDPOINT || appApiUrl("songs.php");
+  const NOW_PLAYING_WRITE_ENDPOINT =
+    window.SMOOTHIEFICATOR_NOW_PLAYING_WRITE_ENDPOINT ||
+    appApiUrl("now-playing-write.php");
   const LOCAL_CACHE_KEY = "savedSongs";
-  const REQUEST_TIMEOUT_MS = 8000;
+  const REQUEST_TIMEOUT_MS = 20000;
+  const SAVE_RETRY_COUNT = 3;
+
+  let writeChain = Promise.resolve();
+  let lastRemoteLoadOk = false;
+
+  function isAuthError(error) {
+    return Boolean(error && (error.status === 401 || error.status === 403));
+  }
+
+  function withAuthOptions(options) {
+    return {
+      credentials: "same-origin",
+      ...options,
+    };
+  }
 
   function normalizeSongs(input) {
     if (!input || typeof input !== "object") {
@@ -49,33 +73,46 @@
     statusElement.classList.remove("hidden");
   }
 
-  function setTransportSyncStatus(message, type) {
-    const statusElement = document.getElementById("transport-sync-status");
-    if (!statusElement) return;
-
-    statusElement.textContent = message;
-    statusElement.dataset.state = type || "idle";
-    statusElement.classList.remove("hidden");
+  function enqueueWrite(task) {
+    const run = writeChain.then(task, task);
+    writeChain = run.catch(() => {});
+    return run;
   }
 
-  function setMissingSongSyncStatus(songId) {
-    const shortId = (songId || "").toString().slice(0, 20);
-    setTransportSyncStatus(`Song missing on this device (${shortId})`, "warning");
-  }
-
-  function setTransportControlStatus(state) {
-    // Scroll row = connection/control action; role text lives on Control row.
-    if (state === "taking") {
-      setTransportSyncStatus("Taking control…", "saving");
-      return;
+  async function fetchWithRetry(url, options, retries) {
+    let lastError = null;
+    for (let attempt = 1; attempt <= retries; attempt++) {
+      const { controller, timer } = withTimeout(REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, {
+          ...withAuthOptions(options),
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          const error = new Error(`Request failed (${response.status})`);
+          error.status = response.status;
+          throw error;
+        }
+        return response;
+      } catch (error) {
+        lastError = error;
+        if (
+          error &&
+          (error.status === 401 ||
+            error.status === 403 ||
+            error.status === 405 ||
+            error.status === 501)
+        ) {
+          break;
+        }
+        if (attempt < retries) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+        }
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    if (state === "acquired") {
-      setTransportSyncStatus("Scroll sync live", "ok");
-      return;
-    }
-    if (state === "following") {
-      setTransportSyncStatus("Scroll sync live", "ok");
-    }
+    throw lastError || new Error("Request failed");
   }
 
   async function loadSongs() {
@@ -89,143 +126,211 @@
         headers: { Accept: "application/json" },
         signal: controller.signal,
         cache: "no-store",
+        credentials: "same-origin",
       });
 
       if (!response.ok) {
-        throw new Error(`Remote load failed (${response.status})`);
+        const error = new Error(`Remote load failed (${response.status})`);
+        error.status = response.status;
+        throw error;
       }
 
       const payload = await response.json();
       const songs = normalizeSongs(payload);
       writeLocalCache(songs);
+      lastRemoteLoadOk = true;
       setSyncStatus("Library synced", "ok");
       return songs;
     } catch (error) {
+      lastRemoteLoadOk = false;
       console.warn("Remote load failed, using local cache.", error);
-      setSyncStatus("Offline — local cache only", "warning");
+      setSyncStatus(
+        isAuthError(error)
+          ? "Login required — local cache only"
+          : "Offline — local cache only",
+        "warning"
+      );
       return readLocalCache();
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async function saveSongs(songs) {
-    const songsToSave = songs || {};
-    const payload = {
-      songs: songsToSave,
-      updatedAt: new Date().toISOString(),
-    };
+  function songsForStorage(songs) {
+    const out = {};
+    Object.entries(songs || {}).forEach(([id, song]) => {
+      out[id] = song && typeof song === "object" ? songForStorage(song) : song;
+    });
+    return out;
+  }
 
+  function isUnsupportedMethodError(error) {
+    return Boolean(error && (error.status === 405 || error.status === 501));
+  }
+
+  async function postLibrary(songs) {
+    await fetchWithRetry(
+      REMOTE_ENDPOINT,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          songs: songsForStorage(songs),
+          updatedAt: new Date().toISOString(),
+        }),
+      },
+      SAVE_RETRY_COUNT
+    );
+  }
+
+  async function saveSongs(songs) {
+    const songsToSave = songsForStorage(songs);
     writeLocalCache(songsToSave);
     setSyncStatus("Saving library…", "saving");
 
-    const { controller, timer } = withTimeout(REQUEST_TIMEOUT_MS);
-    try {
-      const response = await fetch(REMOTE_ENDPOINT, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (!response.ok) {
-        throw new Error(`Remote save failed (${response.status})`);
+    return enqueueWrite(async () => {
+      try {
+        await postLibrary(songsToSave);
+        setSyncStatus("Library synced", "ok");
+        return true;
+      } catch (error) {
+        console.warn("Remote save failed, local cache updated only.", error);
+        setSyncStatus("Save failed — local only", "error");
+        return false;
       }
+    });
+  }
 
-      setSyncStatus("Library synced", "ok");
+  function songForStorage(song) {
+    const copy = { ...song };
+    delete copy.__songId;
+    delete copy.timestamp;
+    return copy;
+  }
+
+  async function saveSong(id, song) {
+    const songId = String(id || "").trim();
+    if (!songId || !song || typeof song !== "object") {
+      setSyncStatus("Save failed — missing song id", "error");
+      return false;
+    }
+
+    song = songForStorage(song);
+    const cache = readLocalCache();
+    cache[songId] = song;
+    writeLocalCache(cache);
+    setSyncStatus("Saving library…", "saving");
+
+    return enqueueWrite(async () => {
+      try {
+        try {
+          await fetchWithRetry(
+            REMOTE_ENDPOINT,
+            {
+              method: "PUT",
+              headers: {
+                "Content-Type": "application/json",
+                Accept: "application/json",
+              },
+              body: JSON.stringify({ id: songId, song }),
+            },
+            SAVE_RETRY_COUNT
+          );
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) {
+            throw error;
+          }
+          await postLibrary(readLocalCache());
+        }
+        setSyncStatus("Library synced", "ok");
+        return true;
+      } catch (error) {
+        console.warn("Remote song save failed, local cache updated only.", error);
+        setSyncStatus("Save failed — local only", "error");
+        return false;
+      }
+    });
+  }
+
+  async function deleteSong(id) {
+    const songId = String(id || "").trim();
+    if (!songId) {
+      setSyncStatus("Delete failed — missing song id", "error");
+      return false;
+    }
+
+    const cache = readLocalCache();
+    delete cache[songId];
+    writeLocalCache(cache);
+    setSyncStatus("Saving library…", "saving");
+
+    return enqueueWrite(async () => {
+      try {
+        try {
+          await fetchWithRetry(
+            REMOTE_ENDPOINT,
+            {
+              method: "DELETE",
+              headers: {
+                "Content-Type": "application/json",
+                Accept: "application/json",
+              },
+              body: JSON.stringify({ id: songId }),
+            },
+            SAVE_RETRY_COUNT
+          );
+        } catch (error) {
+          if (!isUnsupportedMethodError(error)) {
+            throw error;
+          }
+          await postLibrary(readLocalCache());
+        }
+        setSyncStatus("Library synced", "ok");
+        return true;
+      } catch (error) {
+        console.warn("Remote song delete failed, local cache updated only.", error);
+        setSyncStatus("Save failed — local only", "error");
+        return false;
+      }
+    });
+  }
+
+  async function publishNowPlaying(songId) {
+    try {
+      await fetchWithRetry(
+        NOW_PLAYING_WRITE_ENDPOINT,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ songId: songId || "" }),
+        },
+        SAVE_RETRY_COUNT
+      );
       return true;
     } catch (error) {
-      console.warn("Remote save failed, local cache updated only.", error);
-      setSyncStatus("Save failed — local only", "error");
+      console.warn("Now-playing update failed.", error);
       return false;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function loadTransportState() {
-    const { controller, timer } = withTimeout(REQUEST_TIMEOUT_MS);
-
-    try {
-      const response = await fetch(TRANSPORT_ENDPOINT, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error(`Transport load failed (${response.status})`);
-      }
-
-      const payload = await response.json();
-      setTransportSyncStatus("Scroll sync live", "ok");
-      return payload;
-    } catch (error) {
-      console.warn("Transport load failed.", error);
-      setTransportSyncStatus("Reconnecting scroll sync…", "warning");
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function saveTransportState(state) {
-    const { controller, timer } = withTimeout(REQUEST_TIMEOUT_MS);
-    try {
-      const response = await fetch(TRANSPORT_ENDPOINT, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(state || {}),
-        signal: controller.signal,
-      });
-
-      let payload = null;
-      try {
-        payload = await response.json();
-      } catch (_error) {
-        payload = null;
-      }
-
-      if (!response.ok) {
-        const apiMessage =
-          payload && payload.error ? `: ${payload.error}` : "";
-        const err = new Error(`Transport save failed (${response.status})${apiMessage}`);
-        err.statusCode = response.status;
-        throw err;
-      }
-
-      setTransportSyncStatus("Scroll sync live", "ok");
-      return payload || { ok: true };
-    } catch (error) {
-      console.warn("Transport save failed.", error);
-      if (error && error.statusCode === 409) {
-        setTransportSyncStatus("Scroll sync live", "ok");
-      } else {
-        setTransportSyncStatus("Scroll sync lagging", "error");
-      }
-      return null;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
   window.songStorage = {
     loadSongs,
     saveSongs,
+    saveSong,
+    deleteSong,
     readLocalCache,
     writeLocalCache,
     setSyncStatus,
-    loadTransportState,
-    saveTransportState,
-    setTransportSyncStatus,
-    setMissingSongSyncStatus,
-    setTransportControlStatus,
+    publishNowPlaying,
+    normalizeSongs,
+    didRemoteLoadSucceed() {
+      return lastRemoteLoadOk;
+    },
   };
 })();

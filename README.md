@@ -1,12 +1,12 @@
 # Smoothieficator
 
-A free and open lyrics and chords teleprompter web application. Load songs from chord/lyric sources or enter them manually, then display them in a teleprompter-style view for live performances—on one device or synced across several.
+A free and open lyrics and chords teleprompter web application. Load songs from chord/lyric sources or enter them manually, then display them in a teleprompter-style view for live performances.
 
 ## Requirements
 
 - Any modern web browser (Chrome, Firefox, Edge, Safari, etc.)
 - **Static-only use**: any simple web host (or open `index.html` locally)
-- **Hosted sync**: PHP-capable hosting (e.g. cPanel) for shared songs and multi-device transport
+- **Hosted library**: PHP-capable hosting (e.g. cPanel) for the shared song library and the public now-playing overlay
 
 ## Features
 
@@ -20,7 +20,7 @@ A free and open lyrics and chords teleprompter web application. Load songs from 
   - Delete unwanted songs with a single click
 - **Import/Export**:
   - Export all your saved songs as a JSON file for backup or transfer
-  - Import a previously exported JSON file to restore your songs
+  - Import a previously exported JSON file, or a wrapped `data/songs.json` library (`{ songs, updatedAt }`)
 - **Auto-scrolling Teleprompter**:
   - Adjustable speeds with per-song speed memory
   - Precise chord positioning and formatting
@@ -29,35 +29,31 @@ A free and open lyrics and chords teleprompter web application. Load songs from 
   - Zoom functionality (50%-200%) with per-song zoom memory
   - Fullscreen mode for distraction-free viewing during performances
   - Mid-width font scaling for laptop / tablet landscape viewports
-- **Tools menu** (hamburger): Add Song, Import/Export, **Show Chords**, **Release control**
+- **Tools menu** (hamburger): Add Song, Import/Export, **Show Chords**
 - **Show Chords**: Optional guitar fingering diagrams next to chord names (desktop); on narrow screens (≤768px) diagrams are forced off for density
 - **SONG END**: Visible end marker; scroll stops with it in view; click advances to the next song (no auto-advance)
 - **In-Song Editing**: Edit song content directly in the teleprompter view
-- **Fullscreen Song Browser**: Navigate your entire song library in a dedicated fullscreen view
+- **Fullscreen Song Browser**: Navigate your entire song library in a dedicated fullscreen view. Search filters the list; the chosen sort order is also used by previous/next song
 - **Responsive Design**: Works on multiple devices/screen sizes with touch-optimized mobile interface
-- **Shared library (hosted)**: Songs stored via `api/songs.php` and JSON on the server
-- **Multi-device sync (hosted)**: Play/pause, speed, scroll position, and selected song synced via `api/transport.php` (polling, cPanel-friendly)
-- **Conductor / follower**: Any device can take control; others follow with smooth timeline interpolation; short conductor id shown on the Control row
+- **Shared library (hosted)**: Songs stored via `api/songs.php` as JSON on the server. Saves are per song and written atomically
 - **Offline fallback**: If the server is unreachable, the app uses the browser's local cache
 
 ## How to Use
 
-1. Open the **Tools** menu (☰) for Add Song, Import/Export, Show Chords, and Release control.
+1. Open the **Tools** menu (☰) for Add Song, Import/Export, and Show Chords.
 2. Extract songs using one of the following methods:
    - **Copy-Paste**: Use a print-friendly view or plain text from any chord/lyric source for best results
    - **Manual Entry**: Enter song title, artist, and paste or type lyrics with chords
 3. Adjust scroll speed and zoom level using the controls in the top bar (settings are remembered per song)
 4. Use playback controls to start/stop scrolling or reset to the top
-5. Navigate between saved songs using the navigation buttons, keyboard arrows, or click **SONG END →**
+5. Navigate between saved songs using the navigation buttons, keyboard arrows, or click **SONG END →**. Next/previous follow the current search filter and sort
 6. Use visual edit mode (**E**) to modify songs in the teleprompter (chords/sections look like performance view; paste auto-formats like Add Song; **Ctrl+Enter** saves)
 7. Access your full song library with the fullscreen song browser (S key)
-
-For multi-device rehearsal, see [Rehearsal / multi-device sync](#rehearsal--multi-device-sync) below.
 
 ## Keyboard Shortcuts
 
 - **Space**: Start/Stop scrolling
-- **↑/↓**: Manually scroll up/down (synced when transport is enabled)
+- **↑/↓**: Manually scroll up/down
 - **Home**: Reset scroll to top
 - **F**: Toggle fullscreen mode
 - **E**: Toggle visual in-song edit mode
@@ -82,40 +78,41 @@ For multi-device rehearsal, see [Rehearsal / multi-device sync](#rehearsal--mult
 3. Songs are stored only in the browser (`localStorage`)
 4. Public demo: https://anttiak.github.io/smoothieficator/
 
-### Hosted sync (PHP + JSON)
+### Hosted library (PHP + JSON)
 
 1. Deploy the repo to your web root (static files + `api/` + `data/`)
 2. Ensure `data/` is writable by PHP (typical permissions: directory `755` or `775`, files `644` or `664` depending on host)
-3. `api/songs.php` and `api/transport.php` create/use `data/songs.json` and `data/transport.json`
-4. Set API URLs in `index.html` before scripts load:
+3. `api/songs.php` creates/uses `data/songs.json`. Writes go to a temp file, keep `songs.json.bak`, then replace the live file
+4. By default the app calls the `api/` folder next to the page, so a copy in `/Test/` uses `/Test/api/`. Override before scripts load only if the API lives somewhere else:
 
 ```html
 <script>
   window.SMOOTHIEFICATOR_STORAGE_ENDPOINT = "https://your-domain.example/api/songs.php";
-  window.SMOOTHIEFICATOR_TRANSPORT_ENDPOINT = "https://your-domain.example/api/transport.php";
+  window.SMOOTHIEFICATOR_NOW_PLAYING_WRITE_ENDPOINT = "https://your-domain.example/api/now-playing-write.php";
 </script>
 ```
+If the library API only accepts POST, song save/rename/delete falls back to a full-library POST.
 
 5. `data/songs.json` is not tracked in git; the live library lives on the server. Protect `api/` with your host's access controls (e.g. HTTP auth, IP allowlist).
+6. Library API:
+   - `GET api/songs.php` — full library (`{ songs, updatedAt }`)
+   - `PUT api/songs.php` — `{ id, song }` upsert one song
+   - `DELETE api/songs.php` — `{ id }` remove one song
+   - `POST api/songs.php` — `{ songs }` bulk replace (import)
+   - If `songs.json` is unreadable, GET serves `songs.json.bak` when valid; otherwise HTTP 500 (never an empty library)
 
-## Rehearsal / multi-device sync
+## Shared library across devices
 
 1. Open the **same hosted URL** on every device (phone, tablet, laptop).
 2. Use one shared song library: add songs on one device or import JSON once so all clients load from the server.
-3. Each song has a stable `syncId` so the same song is selected on every client when the conductor changes songs.
-4. **Control**: Play, pause, speed, seek (keyboard, wheel, or touch), or selecting a song attempts to take control; other clients follow.
-5. **Status rows** (top bar):
-   - **Songs** — library sync (`Synced` / offline cache / errors)
-   - **Scroll** — transport connection health (`Live`, reconnecting, degraded)
-   - **Control** — role with short id, e.g. `Conducting · abc12345` or `Following · abc12345`
-6. **Release control** (Tools menu): enabled only while you are conductor; frees the lease so another device can take over cleanly (also released on tab close).
-7. Sync uses **HTTP polling** (not WebSockets), suitable for shared cPanel hosting.
+3. Each song has a stable `syncId`.
+4. **Status row** (top bar): **Songs** — library sync (`Synced` / offline cache / errors)
 
 ## OBS now-playing overlay
 
-Use [overlay.html](overlay.html) as an OBS **Browser Source** to show the current synced song as a horizontal scrolling `Title by Artist` ticker.
+Use [overlay.html](overlay.html) as an OBS **Browser Source** to show the current song as a horizontal scrolling `Title by Artist` ticker.
 
-The overlay is safe to leave **public**: it only calls read-only [`api/now-playing.php`](api/now-playing.php), which returns `{ title, artist, updatedAt }` (no lyrics, no full library, no transport writes). The main app and `songs.php` / `transport.php` stay behind directory password protection.
+The overlay is safe to leave **public**: it only calls read-only [`api/now-playing.php`](api/now-playing.php), which returns `{ title, artist, updatedAt }` (no lyrics, no full library). The main app writes the current `songId` through password-protected [`api/now-playing-write.php`](api/now-playing-write.php) into `data/now-playing.json` when the displayed song changes.
 
 1. Deploy the site (same folder as the teleprompter).
 2. In OBS: **Sources → Browser** → URL `https://your-domain.example/overlay.html` (or `https://smoothieficator.nachosavage.com/overlay.html`).
@@ -135,6 +132,10 @@ Protect the site folder in cPanel as usual, then keep these exemptions (shipped 
   Satisfy Any
   Allow from all
 </Files>
+<Files "favicon.ico">
+  Satisfy Any
+  Allow from all
+</Files>
 ```
 
 **`api/.htaccess`**
@@ -147,7 +148,7 @@ Protect the site folder in cPanel as usual, then keep these exemptions (shipped 
 </Files>
 ```
 
-Do **not** exempt `songs.php` or `transport.php`.
+Do **not** exempt `songs.php` or `now-playing-write.php`.
 
 ## Development smoke check
 
@@ -159,7 +160,7 @@ node scripts/chord-lookup-smoke.js
 
 ## Privacy Note
 
-Songs are always cached in your browser for faster loading. When remote endpoints are configured, song data and transport state are also stored on **your** server. Access to those APIs should be restricted on the server; this repository does not embed credentials.
+Songs are always cached in your browser for faster loading. When remote endpoints are configured, song data is also stored on **your** server. Access to those APIs should be restricted on the server; this repository does not embed credentials.
 
 ## License
 

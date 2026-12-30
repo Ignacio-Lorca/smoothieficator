@@ -71,7 +71,7 @@ document.addEventListener("DOMContentLoaded", () => {
     return Math.max(0, Math.min(maxTimelinePosition(), positionPx));
   }
 
-  // Mirrors transport-sync speedPxPerMs: px/ms = speed/250 → seconds = 0.25 * maxPx / speed
+  // Local scroll speed: px/ms = speed/250 → seconds = 0.25 * maxPx / speed
   function formatDurationEstimate(totalSeconds) {
     const secs = Math.max(0, Math.floor(totalSeconds));
     const minutes = Math.floor(secs / 60);
@@ -135,15 +135,53 @@ document.addEventListener("DOMContentLoaded", () => {
     if (window.songStorage && typeof window.songStorage.readLocalCache === "function") {
       return window.songStorage.readLocalCache();
     }
-    return JSON.parse(localStorage.getItem("savedSongs") || "{}");
+    return {};
   }
 
-  function saveStoredSongs(songs) {
-    if (window.songStorage && typeof window.songStorage.saveSongs === "function") {
-      window.songStorage.saveSongs(songs);
-      return;
+  function findStoredSongByDisplay(savedSongs) {
+    const entries = Object.entries(savedSongs || {});
+    const syncId =
+      window.currentDisplayedSongId ||
+      window.currentDisplayedSong?.syncId ||
+      null;
+    const storageId = window.currentDisplayedSong?.__songId || null;
+
+    if (syncId) {
+      const bySync = entries.find(
+        ([id, song]) => song.syncId === syncId || id === syncId
+      );
+      if (bySync) return bySync;
     }
-    localStorage.setItem("savedSongs", JSON.stringify(songs));
+    if (storageId && savedSongs[storageId]) {
+      return [storageId, savedSongs[storageId]];
+    }
+
+    const currentTitle = document.querySelector(".song-header h2")?.textContent;
+    const currentArtist = document
+      .querySelector(".song-header h3")
+      ?.textContent?.replace(/by\s+/i, "")
+      .trim();
+    if (currentTitle && currentArtist) {
+      return (
+        entries.find(
+          ([, song]) =>
+            song.title === currentTitle && song.artist === currentArtist
+        ) || null
+      );
+    }
+    return null;
+  }
+
+  async function saveSongRecord(id, song) {
+    if (window.songStorage && typeof window.songStorage.saveSong === "function") {
+      return window.songStorage.saveSong(id, song);
+    }
+    if (window.songStorage && typeof window.songStorage.saveSongs === "function") {
+      const songs = getStoredSongs();
+      songs[id] = song;
+      return window.songStorage.saveSongs(songs);
+    }
+    return false;
   }
 
   function getCurrentSongKey() {
@@ -156,29 +194,33 @@ document.addEventListener("DOMContentLoaded", () => {
     return `${currentTitle}::${currentArtist}`;
   }
 
-  function getCurrentSongTransportId() {
-    if (typeof window.getCurrentSongTransportId === "function") {
-      const stableId = window.getCurrentSongTransportId();
-      if (stableId) return stableId;
-    }
-    return getCurrentSongKey();
+  let lastScrollTickMs = 0;
+
+  function speedPxPerMs(speedValue) {
+    return (parseInt(speedValue, 10) || 8) / 250;
   }
 
-  function renderTransportPosition() {
-    if (window.transportSync && typeof window.transportSync.tick === "function") {
-      window.transportSync.tick();
+  function renderLocalScroll(nowMs) {
+    if (isScrolling && !isEditMode) {
+      const elapsed = lastScrollTickMs ? Math.max(0, nowMs - lastScrollTickMs) : 0;
+      const next =
+        timelinePositionPx + elapsed * speedPxPerMs(scrollSpeedInput?.value);
+      const maxPos = maxTimelinePosition();
+      if (next >= maxPos) {
+        setTimelinePosition(maxPos);
+        handleReachedEnd();
+      } else {
+        setTimelinePosition(next);
+      }
     }
-    visualRafId = requestAnimationFrame(renderTransportPosition);
+    lastScrollTickMs = nowMs;
+    visualRafId = requestAnimationFrame(renderLocalScroll);
   }
 
   function startVisualLoop() {
     if (visualRafId) cancelAnimationFrame(visualRafId);
-    visualRafId = requestAnimationFrame(renderTransportPosition);
-  }
-
-  function transportAttempt(actionType, overrides) {
-    if (!window.transportSync) return Promise.resolve(false);
-    return window.transportSync.attemptTakeover(actionType, overrides);
+    lastScrollTickMs = 0;
+    visualRafId = requestAnimationFrame(renderLocalScroll);
   }
 
   // Initialize scroll controls
@@ -192,7 +234,7 @@ document.addEventListener("DOMContentLoaded", () => {
     zoomLevelInput.addEventListener("input", () => {
       currentZoomLevel = parseInt(zoomLevelInput.value);
       updateZoom();
-      saveZoomLevelForCurrentSong();
+      scheduleZoomSave();
     });
 
     // Initialize zoom display
@@ -206,11 +248,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // Save scroll speed for current song
-    saveScrollSpeedForCurrentSong();
+    scheduleSpeedSave();
     updateScrollDurationEstimate();
-    transportAttempt("speed").catch((error) => {
-      console.warn("Failed to publish speed update", error);
-    });
   });
 
   // Keyboard controls
@@ -225,14 +264,9 @@ document.addEventListener("DOMContentLoaded", () => {
     requestAnimationFrame(() => {
       updateScrollDurationEstimate();
     });
-    if (window.transportSync && typeof window.transportSync.onSongLoaded === "function") {
-      window.transportSync.onSongLoaded().catch((error) => {
-        console.warn("Failed to publish song reset", error);
-      });
-    }
   });
 
-  window.addEventListener("welcomeShown", () => {
+  document.addEventListener("welcomeShown", () => {
     updateScrollDurationEstimate();
   });
 
@@ -256,25 +290,6 @@ document.addEventListener("DOMContentLoaded", () => {
     ) {
       window.songPlayCount.armPlayPass();
     }
-
-    transportAttempt("play", { isPlaying: true })
-      .then((ok) => {
-        if (!ok) {
-          // Another browser is the conductor; stay follower and wait for sync.
-          isScrolling = false;
-          startScrollBtn.classList.remove("hidden");
-          stopScrollBtn.classList.add("hidden");
-          if (
-            window.songPlayCount &&
-            typeof window.songPlayCount.onTimelineReset === "function"
-          ) {
-            window.songPlayCount.onTimelineReset();
-          }
-        }
-      })
-      .catch((error) => {
-        console.warn("Failed to publish play state", error);
-      });
   }
 
   function stopScrolling() {
@@ -285,9 +300,6 @@ document.addEventListener("DOMContentLoaded", () => {
     // Show start button, hide stop button
     startScrollBtn.classList.remove("hidden");
     stopScrollBtn.classList.add("hidden");
-    transportAttempt("pause", { isPlaying: false }).catch((error) => {
-      console.warn("Failed to publish pause state", error);
-    });
   }
 
   function resetScroll() {
@@ -303,9 +315,6 @@ document.addEventListener("DOMContentLoaded", () => {
       window.songPlayCount.onTimelineReset();
     }
     lastPlayProgressRatio = 0;
-    transportAttempt("seek", { isPlaying: false, positionPx: 0 }).catch((error) => {
-      console.warn("Failed to publish reset state", error);
-    });
   }
 
   function handleReachedEnd() {
@@ -319,26 +328,62 @@ document.addEventListener("DOMContentLoaded", () => {
     stopScrolling();
   }
 
-  if (window.transportSync && typeof window.transportSync.init === "function") {
-    window.transportSync.init({
-      scrollSpeedInput,
-      startScrollBtn,
-      stopScrollBtn,
-      getTimelinePosition: () => timelinePositionPx,
-      setTimelinePosition,
-      maxTimelinePosition,
-      getSongTransportId: getCurrentSongTransportId,
-      getIsScrolling: () => isScrolling,
-      setIsScrolling: (value) => {
-        isScrolling = !!value;
-      },
-      isEditMode: () => isEditMode,
-      onReachedEnd: handleReachedEnd,
-    });
-    window.transportSync.attachGestureListeners(teleprompter);
+  startVisualLoop();
+
+  function shouldHandleManualSeekInput() {
+    if (isEditMode) return false;
+    if (document.querySelector(".fullscreen-songs-view")) return false;
+    return true;
   }
 
-  startVisualLoop();
+  let lastTouchY = null;
+  let touchGestureActive = false;
+
+  teleprompter.addEventListener(
+    "wheel",
+    (event) => {
+      if (!shouldHandleManualSeekInput()) return;
+      event.preventDefault();
+      const delta = event.deltaY;
+      if (!Number.isFinite(delta) || delta === 0) return;
+      setTimelinePosition(timelinePositionPx + delta);
+    },
+    { passive: false }
+  );
+  teleprompter.addEventListener(
+    "touchstart",
+    (event) => {
+      if (!shouldHandleManualSeekInput()) return;
+      if (!event.touches || event.touches.length === 0) return;
+      touchGestureActive = true;
+      lastTouchY = event.touches[0].clientY;
+    },
+    { passive: true }
+  );
+  teleprompter.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!touchGestureActive || !shouldHandleManualSeekInput()) return;
+      if (!event.touches || event.touches.length === 0) return;
+      const touchY = event.touches[0].clientY;
+      if (!Number.isFinite(lastTouchY)) {
+        lastTouchY = touchY;
+        return;
+      }
+      const delta = (lastTouchY - touchY) * 1.1;
+      lastTouchY = touchY;
+      if (!Number.isFinite(delta) || delta === 0) return;
+      event.preventDefault();
+      setTimelinePosition(timelinePositionPx + delta);
+    },
+    { passive: false }
+  );
+  const endTouchSeek = () => {
+    touchGestureActive = false;
+    lastTouchY = null;
+  };
+  teleprompter.addEventListener("touchend", endTouchSeek, { passive: true });
+  teleprompter.addEventListener("touchcancel", endTouchSeek, { passive: true });
 
   // Update zoom level and apply to song content
   function updateZoom() {
@@ -373,48 +418,40 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   // Save current zoom level for the displayed song
+  let zoomSaveTimer = null;
+  let speedSaveTimer = null;
+
+  function scheduleZoomSave() {
+    clearTimeout(zoomSaveTimer);
+    zoomSaveTimer = setTimeout(() => {
+      saveZoomLevelForCurrentSong();
+    }, 400);
+  }
+
+  function scheduleSpeedSave() {
+    clearTimeout(speedSaveTimer);
+    speedSaveTimer = setTimeout(() => {
+      saveScrollSpeedForCurrentSong();
+    }, 400);
+  }
+
   function saveZoomLevelForCurrentSong() {
-    // Get current song info
-    const currentTitle = document.querySelector(".song-header h2")?.textContent;
-    const currentArtist = document
-      .querySelector(".song-header h3")
-      ?.textContent?.replace(/by\s+/i, "")
-      .trim();
-
-    if (currentTitle && currentArtist && !window.navigationInProgress) {
-      const savedSongs = getStoredSongs();
-      if (Object.keys(savedSongs).length > 0) {
-
-        // Find and update the matching song
-        Object.keys(savedSongs).forEach((timestamp) => {
-          const song = savedSongs[timestamp];
-          if (song.title === currentTitle && song.artist === currentArtist) {
-            song.zoomLevel = currentZoomLevel;
-          }
-        });
-
-        saveStoredSongs(savedSongs);
-      }
-    }
+    if (window.navigationInProgress) return;
+    const savedSongs = getStoredSongs();
+    const match = findStoredSongByDisplay(savedSongs);
+    if (!match) return;
+    const [id, song] = match;
+    song.zoomLevel = currentZoomLevel;
+    savedSongs[id] = song;
+    saveSongRecord(id, song);
   }
 
   // Load zoom level for the current song
   function loadZoomLevelForCurrentSong() {
-    // Get current song info
-    const currentTitle = document.querySelector(".song-header h2")?.textContent;
-    const currentArtist = document
-      .querySelector(".song-header h3")
-      ?.textContent?.replace(/by\s+/i, "")
-      .trim();
-
-    if (currentTitle && currentArtist) {
-      const savedSongs = getStoredSongs();
-      if (Object.keys(savedSongs).length > 0) {
-
-        // Find the matching song and get its zoom level
-        for (const timestamp of Object.keys(savedSongs)) {
-          const song = savedSongs[timestamp];
-          if (song.title === currentTitle && song.artist === currentArtist) {
+    const savedSongs = getStoredSongs();
+    const match = findStoredSongByDisplay(savedSongs);
+    if (match) {
+      const song = match[1];
             if (song.zoomLevel) {
               currentZoomLevel = song.zoomLevel;
               if (zoomLevelInput) {
@@ -422,10 +459,6 @@ document.addEventListener("DOMContentLoaded", () => {
               }
               updateZoom();
               return;
-            }
-            break;
-          }
-        }
       }
     }
 
@@ -1384,16 +1417,21 @@ document.addEventListener("DOMContentLoaded", () => {
       .querySelector(".song-header h3")
       ?.textContent?.replace(/by\s+/i, "")
       .trim();
-    if (currentTitle && currentArtist) {
-      const songs = loadSavedSongs();
+    if (window.currentDisplayedSong) {
+      displaySavedSong(window.currentDisplayedSong);
+      return;
+    }
+    const songs = loadSavedSongs();
+    const match = findStoredSongByDisplay(getStoredSongs());
+    if (match) {
+      displaySavedSong({ ...match[1], __songId: match[0] });
+    } else if (currentTitle && currentArtist) {
       const currentSong = songs.find(
         (song) => song.title === currentTitle && song.artist === currentArtist
       );
       if (currentSong) {
         displaySavedSong(currentSong);
       }
-    } else if (window.currentDisplayedSong) {
-      displaySavedSong(window.currentDisplayedSong);
     }
   }
 
@@ -1537,11 +1575,11 @@ document.addEventListener("DOMContentLoaded", () => {
       return [storageId, savedSongs[storageId]];
     }
 
-    const songTitle = document.querySelector(".song-header h2")?.textContent;
-    const songArtist = document
-      .querySelector(".song-header h3")
-      ?.textContent?.replace(/by\s+/i, "")
-      .trim();
+      const songTitle = document.querySelector(".song-header h2")?.textContent;
+      const songArtist = document
+        .querySelector(".song-header h3")
+        ?.textContent?.replace(/by\s+/i, "")
+        .trim();
     if (songTitle && songArtist) {
       return (
         entries.find(
@@ -1592,21 +1630,22 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     try {
-      const [id, song] = match;
-      song.content = editedContent;
+        const [id, song] = match;
+        song.content = editedContent;
+        savedSongs[id] = song;
+
+      const ok = await saveSongRecord(id, song);
+      if (!ok) {
+        alert("Save failed. Stay in edit mode and try again.");
+        return;
+      }
+
       savedSongs[id] = song;
-
-      if (window.songStorage && typeof window.songStorage.saveSongs === "function") {
-        await window.songStorage.saveSongs(savedSongs);
-      } else {
-        saveStoredSongs(savedSongs);
-      }
-
-      if (typeof window.updateLocalSongsCache === "function") {
-        window.updateLocalSongsCache(savedSongs);
-      }
-      if (window.currentDisplayedSong) {
-        window.currentDisplayedSong.content = editedContent;
+        if (typeof window.updateLocalSongsCache === "function") {
+          window.updateLocalSongsCache(savedSongs);
+        }
+        if (window.currentDisplayedSong) {
+          window.currentDisplayedSong.content = editedContent;
         if (!window.currentDisplayedSong.__songId) {
           window.currentDisplayedSong.__songId = id;
         }
@@ -1693,7 +1732,13 @@ document.addEventListener("DOMContentLoaded", () => {
       ?.textContent?.replace(/by\s+/i, "")
       .trim();
 
-    if (currentTitle && currentArtist) {
+    const syncId =
+      window.currentDisplayedSongId || window.currentDisplayedSong?.syncId;
+    if (syncId) {
+      currentSongIndex = savedSongs.findIndex(
+        (song) => song.syncId === syncId || song.timestamp === syncId
+      );
+    } else if (currentTitle && currentArtist) {
       currentSongIndex = savedSongs.findIndex(
         (song) => song.title === currentTitle && song.artist === currentArtist
       );
@@ -1712,6 +1757,32 @@ document.addEventListener("DOMContentLoaded", () => {
     return getUniqueSongs(loadSavedSongs());
   }
 
+  function findNavigationIndex(uniqueSongs) {
+    const syncId =
+      window.currentDisplayedSongId || window.currentDisplayedSong?.syncId;
+    const storageId = window.currentDisplayedSong?.__songId;
+    if (syncId) {
+      const bySync = uniqueSongs.findIndex(
+        (song) => song.syncId === syncId || song.__songId === syncId
+      );
+      if (bySync >= 0) return bySync;
+    }
+    if (storageId) {
+      const byId = uniqueSongs.findIndex(
+        (song) => song.__songId === storageId || song.timestamp === storageId
+      );
+      if (byId >= 0) return byId;
+    }
+    const currentTitle = document.querySelector(".song-header h2")?.textContent;
+    const currentArtist = document
+      .querySelector(".song-header h3")
+      ?.textContent?.replace(/by\s+/i, "")
+      .trim();
+    return uniqueSongs.findIndex(
+      (song) => song.title === currentTitle && song.artist === currentArtist
+    );
+  }
+
   // Navigate to previous song
   function goToPreviousSong() {
     // Don't allow navigation in edit mode
@@ -1720,16 +1791,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const uniqueSongs = getNavigationSongList();
     if (uniqueSongs.length === 0) return;
 
-    // Find current song in unique list
-    let currentTitle = document.querySelector(".song-header h2")?.textContent;
-    let currentArtist = document
-      .querySelector(".song-header h3")
-      ?.textContent?.replace(/by\s+/i, "")
-      .trim();
-
-    let uniqueIndex = uniqueSongs.findIndex(
-      (song) => song.title === currentTitle && song.artist === currentArtist
-    );
+    let uniqueIndex = findNavigationIndex(uniqueSongs);
 
     if (uniqueIndex <= 0) {
       uniqueIndex = uniqueSongs.length - 1; // Wrap around to the last song
@@ -1758,16 +1820,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const uniqueSongs = getNavigationSongList();
     if (uniqueSongs.length === 0) return;
 
-    // Find current song in unique list
-    let currentTitle = document.querySelector(".song-header h2")?.textContent;
-    let currentArtist = document
-      .querySelector(".song-header h3")
-      ?.textContent?.replace(/by\s+/i, "")
-      .trim();
-
-    let uniqueIndex = uniqueSongs.findIndex(
-      (song) => song.title === currentTitle && song.artist === currentArtist
-    );
+    let uniqueIndex = findNavigationIndex(uniqueSongs);
 
     if (uniqueIndex >= uniqueSongs.length - 1 || uniqueIndex === -1) {
       uniqueIndex = 0; // Wrap around to the first song
@@ -1828,11 +1881,42 @@ document.addEventListener("DOMContentLoaded", () => {
             <div class="welcome-stats" id="welcome-stats" hidden>
               <dl class="welcome-stats-list"></dl>
             </div>
+            <div class="welcome-updates">
+              <p class="welcome-updates-date">2026/12/30</p>
+              <ul>
+                <li>
+                  Home shows library stats instead of Most/Least played lists,
+                  and those stats stay after returning Home.
+                </li>
+                <li>
+                  The song library is a list with sortable Name, Artist, Added,
+                  Last played, and Plays columns. Dates use yyyy/mm/dd. Meat
+                  Smoothie is a header checkbox.
+                </li>
+                <li>Rename uses one dialog for title and artist.</li>
+                <li>
+                  Click the selected library row again, or press Enter, to load
+                  it. Rename, hide, and delete are in the row menu. Hidden songs
+                  stay out of the list and previous/next unless Show hidden is
+                  on.
+                </li>
+                <li>
+                  Multi-device scroll/control is gone. The public overlay still
+                  shows the current song.
+                </li>
+              </ul>
+            </div>
           </div>`;
 
     window.currentDisplayedSong = null;
     window.currentDisplayedSongId = null;
     currentSongIndex = -1;
+    if (
+      window.songStorage &&
+      typeof window.songStorage.publishNowPlaying === "function"
+    ) {
+      window.songStorage.publishNowPlaying("").catch(() => {});
+    }
 
     const miniControls = document.getElementById("mini-controls");
     if (miniControls) {
@@ -1848,7 +1932,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     setTimelinePosition(0);
     updateZoom();
-    window.dispatchEvent(new CustomEvent("welcomeShown"));
+    document.dispatchEvent(new CustomEvent("welcomeShown", { bubbles: true }));
+    if (typeof window.renderWelcomeStats === "function") {
+      window.renderWelcomeStats();
+    }
   }
 
   window.goToInitialScreen = goToInitialScreen;
@@ -1872,7 +1959,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const seen = new Set();
 
     for (const song of songs) {
-      const key = `${song.title}-${song.artist}`;
+      const key = song.syncId || song.__songId || song.timestamp || `${song.title}-${song.artist}`;
       if (!seen.has(key)) {
         seen.add(key);
         uniqueSongs.push(song);
@@ -1905,38 +1992,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Function to save current scroll speed for the displayed song
   function saveScrollSpeedForCurrentSong() {
-    const currentSpeed = parseInt(scrollSpeedInput.value);
-    // Check if we have a current song displayed and an updateSongScrollSpeed function
-    if (window.currentDisplayedSong) {
-      // Get current song title and artist
-      const currentTitle =
-        document.querySelector(".song-header h2")?.textContent;
-      const currentArtist = document
-        .querySelector(".song-header h3")
-        ?.textContent?.replace(/by\s+/i, "")
-        .trim();
-
-      if (currentTitle && currentArtist) {
-        const savedSongs = getStoredSongs();
-        const entries = Object.entries(savedSongs);
-        const match = entries.find(
-          ([id, song]) =>
-            song.title === currentTitle && song.artist === currentArtist
-        );
-
-        if (match) {
+    const currentSpeed = parseInt(scrollSpeedInput.value, 10);
+    const savedSongs = getStoredSongs();
+    const match = findStoredSongByDisplay(savedSongs);
+    if (!match) return;
           const [id, song] = match;
-          // Update the song's scroll speed
           song.scrollSpeed = currentSpeed;
           savedSongs[id] = song;
-          saveStoredSongs(savedSongs);
-
-          // Update the reference if we have it
+    saveSongRecord(id, song);
           if (window.currentDisplayedSong) {
             window.currentDisplayedSong.scrollSpeed = currentSpeed;
-          }
-        }
-      }
     }
   }
 
@@ -1978,20 +2043,12 @@ document.addEventListener("DOMContentLoaded", () => {
         e.preventDefault();
         // Scroll up manually
         setTimelinePosition(timelinePositionPx - 40);
-        transportAttempt("seek", {
-          isPlaying: false,
-          positionPx: timelinePositionPx,
-        }).catch(() => {});
         break;
 
       case "ArrowDown":
         e.preventDefault();
         // Scroll down manually
         setTimelinePosition(timelinePositionPx + 40);
-        transportAttempt("seek", {
-          isPlaying: false,
-          positionPx: timelinePositionPx,
-        }).catch(() => {});
         break;
 
       case "Home":
@@ -2049,7 +2106,9 @@ document.addEventListener("DOMContentLoaded", () => {
               .querySelector(".song-header h3")
               ?.textContent?.replace(/by\s+/i, "")
               .trim();
-            if (currentTitle && currentArtist) {
+            if (window.currentDisplayedSong) {
+              displaySavedSong(window.currentDisplayedSong);
+            } else if (currentTitle && currentArtist) {
               const songs = loadSavedSongs();
               const currentSong = songs.find(
                 (song) =>
@@ -2105,7 +2164,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         // Save the scroll speed for current song
-        saveScrollSpeedForCurrentSong();
+        scheduleSpeedSave();
         break;
 
       case "-":
@@ -2131,7 +2190,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         // Save the scroll speed for current song
-        saveScrollSpeedForCurrentSong();
+        scheduleSpeedSave();
         break;
 
       case "Q":
@@ -2143,7 +2202,7 @@ document.addEventListener("DOMContentLoaded", () => {
         zoomLevelInput.value = newZoomDown;
         currentZoomLevel = newZoomDown;
         updateZoom();
-        saveZoomLevelForCurrentSong();
+        scheduleZoomSave();
         break;
 
       case "W":
@@ -2155,7 +2214,7 @@ document.addEventListener("DOMContentLoaded", () => {
         zoomLevelInput.value = newZoomUp;
         currentZoomLevel = newZoomUp;
         updateZoom();
-        saveZoomLevelForCurrentSong();
+        scheduleZoomSave();
         break;
 
       case "ArrowLeft":

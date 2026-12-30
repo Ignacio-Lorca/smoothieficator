@@ -103,9 +103,15 @@
     </div>
 
     <script>
-      window.SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT =
-        window.SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT ||
-        "https://smoothieficator.nachosavage.com/api/now-playing.php";
+      (function () {
+        if (window.SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT) return;
+        const path = window.location.pathname || "/";
+        const dir = path.endsWith("/")
+          ? path
+          : path.slice(0, path.lastIndexOf("/") + 1);
+        window.SMOOTHIEFICATOR_NOW_PLAYING_ENDPOINT =
+          dir + "api/now-playing.php";
+      })();
     </script>
     <script>
       (function () {

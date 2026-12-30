@@ -1,6 +1,6 @@
 # Smoothieficator public exemptions (HostGator directory password)
 # If cPanel Password Protect Directory rewrites this file, re-add this block.
-# Do not exempt songs.php or transport.php.
+# Do not exempt songs.php or now-playing-write.php.
 <Files "now-playing.php">
   Satisfy Any
   Allow from all

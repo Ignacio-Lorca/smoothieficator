@@ -466,25 +466,6 @@ document.addEventListener("DOMContentLoaded", () => {
       });
     }
 
-    const mobileRelease = document.getElementById("mobile-release-control");
-    const desktopRelease = document.getElementById("release-control-button");
-    if (mobileRelease && desktopRelease) {
-      const syncReleaseDisabled = () => {
-        mobileRelease.disabled = desktopRelease.disabled;
-      };
-      syncReleaseDisabled();
-      const releaseObserver = new MutationObserver(syncReleaseDisabled);
-      releaseObserver.observe(desktopRelease, {
-        attributes: true,
-        attributeFilter: ["disabled"],
-      });
-      mobileRelease.addEventListener("click", () => {
-        if (mobileRelease.disabled) return;
-        hideMobileMenu();
-        desktopRelease.click();
-      });
-    }
-
     if (typeof window.updateMenuSongActions === "function") {
       window.updateMenuSongActions();
     }
@@ -505,8 +486,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const savedSongsData =
       window.songStorage && typeof window.songStorage.readLocalCache === "function"
         ? window.songStorage.readLocalCache()
-        : JSON.parse(localStorage.getItem("savedSongs") || "{}");
-    const savedSongsEntries = Object.entries(savedSongsData);
+        : {};
+    const savedSongsEntries =
+      typeof window.getSongsInSortOrder === "function"
+        ? window.getSongsInSortOrder().map((song) => [song.__songId, song])
+        : Object.entries(savedSongsData);
 
     // Create container with CSS classes
     const mobileList = document.createElement("div");
@@ -539,8 +523,6 @@ document.addEventListener("DOMContentLoaded", () => {
       listContainer.appendChild(noSongs);
     } else {
       // Sort by newest first
-      savedSongsEntries.sort((a, b) => b[0].localeCompare(a[0]));
-
       const ul = document.createElement("ul");
 
       savedSongsEntries.forEach(([id, song]) => {
@@ -576,21 +558,36 @@ document.addEventListener("DOMContentLoaded", () => {
           document.body.removeChild(mobileList);
         });
 
-        deleteButton.addEventListener("click", () => {
+        deleteButton.addEventListener("click", async () => {
           if (confirm(`Delete "${song.title}" from saved songs?`)) {
-            delete savedSongsData[id];
+            let ok = true;
             if (
               window.songStorage &&
-              typeof window.songStorage.saveSongs === "function"
+              typeof window.songStorage.deleteSong === "function"
             ) {
-              window.songStorage.saveSongs(savedSongsData);
-            } else {
-              localStorage.setItem("savedSongs", JSON.stringify(savedSongsData));
+              ok = await window.songStorage.deleteSong(id);
+            } else if (
+              window.songStorage &&
+              typeof window.songStorage.writeLocalCache === "function"
+            ) {
+              delete savedSongsData[id];
+              window.songStorage.writeLocalCache(savedSongsData);
+            }
+            const remaining =
+              window.songStorage &&
+              typeof window.songStorage.readLocalCache === "function"
+                ? window.songStorage.readLocalCache()
+                : savedSongsData;
+            if (typeof window.updateLocalSongsCache === "function") {
+              window.updateLocalSongsCache(remaining);
+            }
+            if (ok === false) {
+              return;
             }
             // Remove from list
             ul.removeChild(li);
             // If no songs left, show message
-            if (Object.keys(savedSongsData).length === 0) {
+            if (Object.keys(remaining).length === 0) {
               const noSongs = document.createElement("p");
               noSongs.className = "mobile-saved-songs-empty";
               noSongs.textContent =
